@@ -3,7 +3,7 @@
 // لأن أسماء النماذج المجانية بتتغير؛ عدّل GEMINI_MODELS من إعدادات المشروع.
 
 const BASE = 'https://generativelanguage.googleapis.com';
-const DEFAULT_MODELS = 'gemini-3.5-flash,gemini-3-flash-preview,gemini-2.5-flash';
+const DEFAULT_MODELS = 'gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview';
 
 function key() {
   const k = process.env.GEMINI_API_KEY;
@@ -90,27 +90,31 @@ export async function watch(fileRef, prompt) {
     generationConfig: { temperature: 0.4 },
   };
 
-  let lastError = '';
+  const errors = [];
   for (const model of models()) {
-    const res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'x-goog-api-key': key(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (res.ok) {
-      const text = (json.candidates?.[0]?.content?.parts || [])
-        .map((p) => p.text || '')
-        .join('')
-        .trim();
-      if (text) return { text, model };
-      lastError = `${model}: رد فاضي (${json.candidates?.[0]?.finishReason || json.promptFeedback?.blockReason || 'بدون سبب'})`;
-      continue;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': key(), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const text = (json.candidates?.[0]?.content?.parts || [])
+          .map((p) => p.text || '')
+          .join('')
+          .trim();
+        if (text) return { text, model };
+        errors.push(`${model}: رد فاضي (${json.candidates?.[0]?.finishReason || json.promptFeedback?.blockReason || 'بدون سبب'})`);
+        break;
+      }
+      // ضغط مؤقت عند Google: نستنى شوي ونجرب نفس النموذج مرة ثانية.
+      if ((res.status === 503 || res.status === 500) && attempt === 0) { await sleep(4000); continue; }
+      errors.push(`${model}: ${res.status} ${(json.error?.message || '').slice(0, 90)}`);
+      break;
     }
-    lastError = `${model}: ${res.status} ${json.error?.message || ''}`.slice(0, 300);
-    // 404 نموذج غير موجود، 429 حد مجاني، 400/403 غير متاح لهذا المفتاح: جرّب التالي.
-    if (![400, 403, 404, 429, 500, 503].includes(res.status)) break;
   }
+  const lastError = errors.join(' | ').slice(0, 600);
   const err = new Error(`Gemini فشل: ${lastError}`);
   err.code = 'GEMINI_FAILED';
   throw err;

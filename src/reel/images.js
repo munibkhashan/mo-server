@@ -3,7 +3,7 @@
 import { LAWS, formatMeta } from "./prompts.js";
 
 const BASE = "https://generativelanguage.googleapis.com";
-const DEFAULT_MODELS = "gemini-3.5-flash,gemini-3-flash-preview,gemini-2.5-flash";
+const DEFAULT_MODELS = "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview";
 const MAX_IMAGES = 8; // each slide costs two outgoing requests, and a run is capped at 50
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
@@ -136,22 +136,26 @@ export async function analyzeImages(post) {
 async function ask(parts, key) {
 
   const models = (process.env.GEMINI_MODELS || DEFAULT_MODELS).split(",").map((s) => s.trim()).filter(Boolean);
-  let last = "";
+  const errors = [];
   for (const model of models) {
-    const res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
-      method: "POST",
-      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.4 } }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (res.ok) {
-      const text = (json.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
-      if (text) return text;
-      last = `${model}: رد فاضي`;
-      continue;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.4 } }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const text = (json.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+        if (text) return text;
+        errors.push(`${model}: رد فاضي`);
+        break;
+      }
+      if ((res.status === 503 || res.status === 500) && attempt === 0) { await new Promise((r) => setTimeout(r, 4000)); continue; }
+      errors.push(`${model}: ${res.status} ${(json.error?.message || "").slice(0, 90)}`);
+      break;
     }
-    last = `${model}: ${res.status} ${json.error?.message || ""}`.slice(0, 300);
-    if (![400, 403, 404, 429, 500, 503].includes(res.status)) break;
   }
+  const last = errors.join(" | ").slice(0, 600);
   throw fail("GEMINI_FAILED", `Gemini فشل: ${last}`);
 }
