@@ -22,11 +22,13 @@ const get = (k) => (rows.has(k) ? JSON.parse(rows.get(k)) : undefined);
 const keys = (p) => [...rows.keys()].filter((k) => k.startsWith(p));
 
 const sent = [], calls = [];
+let hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", pending_update_count: 0 };
 globalThis.fetch = async (url, init = {}) => {
   url = String(url); calls.push(url.replace(/bot[^/]+/, "botX").split("?")[0]);
   const J = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers });
   if (url.includes("api.telegram.org")) {
     if (url.endsWith("/sendMessage")) { sent.push(JSON.parse(init.body)); return J({ ok: true }); }
+    if (url.endsWith("/getWebhookInfo")) return J({ ok: true, result: hookInfo });
     return J({ ok: true });
   }
   if (url.includes("/routines/")) return J({ ok: true });
@@ -84,4 +86,17 @@ const su = await (await worker.fetch(new Request("https://mo.test/api/setup"), e
 const o = await (await worker.fetch(new Request(`https://mo.test/api/out?k=${k}&text=${encodeURIComponent("☀️ خطة اليوم")}`), env, {})).json(); assert.ok(o.sent); assert.equal(sent.at(-1).text, "☀️ خطة اليوم");
 assert.equal((await worker.fetch(new Request("https://mo.test/api/out?k=bad&text=x"), env, {})).status, 401);
 const n0 = keys("in_").length; const i = await (await worker.fetch(new Request(`https://mo.test/api/in?k=${k}&text=${encodeURIComponent("احفظ الخطة")}`), env, {})).json(); assert.ok(i.ok && i.woke); assert.equal(keys("in_").length, n0 + 1);
+// 13) الحارس
+const wd = () => worker.scheduled({ watchdog: true }, env, {});
+for (const x of keys("in_")) rows.delete(x);
+let s0 = sent.length; await wd(); assert.equal(sent.length, s0, "كله تمام: ما في تنبيه");
+rows.set("in_old", JSON.stringify({ type: "msg", text: "قديم", ts: Date.now() - 40 * 60 * 1000 }));
+rows.set("wake", JSON.stringify({ ts: Date.now() }));
+await wd(); assert.match(sent.at(-1).text, /تنبيه من حارس mo[\s\S]*مستني من أكثر من نص ساعة/); assert.equal(get("alert").sig, "inbox");
+s0 = sent.length; await wd(); assert.equal(sent.length, s0, "نفس التنبيه ما بيتكرر");
+rows.delete("in_old"); await wd(); assert.match(sent.at(-1).text, /رجعت الأمور تمام/); assert.equal(get("alert"), undefined);
+hookInfo = { url: "https://old.example/api/telegram" }; const c0 = calls.length;
+await wd(); assert.ok(calls.slice(c0).some((u) => u.endsWith("/setWebhook")), "رجّع الربط لحاله"); assert.match(sent.at(-1).text, /رجّعته لحالي/);
+hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", last_error_date: Math.floor(Date.now() / 1000) - 60, last_error_message: "Wrong response" };
+await wd(); assert.match(sent.at(-1).text, /مش عم يقدر يوصّلني/);
 console.log("كل الاختبارات نجحت ·", writes, "كتابة بالمخزن خلال الاختبار");

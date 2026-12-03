@@ -8,9 +8,11 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-03 github";
+const VERSION = "2026-12-03 watchdog";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
+const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
+const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
 
 function setup(env) {
   bind(env);
@@ -47,6 +49,11 @@ export default {
     try { await deliver(all); } catch (e) { console.error("cron flush", e.message); }
     try { await wakeIfPending(all); } catch (e) { console.error("cron wake", e.message); }
     try { await runOneJob(all); } catch (e) { console.error("cron job", e.message); }
+    // الحارس: كل ربع ساعة يفحص وينبّه منيب على تلجرام إذا في إشي عالق.
+    const t = new Date(event.scheduledTime || Date.now());
+    if (event.watchdog || t.getUTCMinutes() % 15 === 0) {
+      try { await watchdog(all, new URL(`https://${env.HOST || "mo.29nt2vnpm4.workers.dev"}`).host); } catch (e) { console.error("cron watchdog", e.message); }
+    }
   },
 };
 
@@ -74,7 +81,45 @@ async function wakeIfPending(all) {
   if (Date.now() - last < COOLDOWN) return "cooldown";
   await upsert("wake", { ts: Date.now(), count: ins.length });
   const w = await wakeMo(`في ${ins.length} طلب بالوارد بانتظارك`);
+  if (!w.ok) await upsert("wake", { ts: Date.now(), count: ins.length, fail: String(w.reason || "?").slice(0, 120) });
   return w.ok ? "fired" : `failed:${w.reason}`;
+}
+
+// ---------- الحارس ----------
+
+async function watchdog(all, host) {
+  const now = Date.now();
+  const problems = [];
+
+  const stuck = Object.keys(all).filter((k) => k.startsWith("in_") && now - (Number(all[k] && all[k].ts) || now) > STUCK);
+  if (stuck.length) {
+    const why = all.wake && all.wake.fail ? `\nآخر محاولة تصحية فشلت: ${all.wake.fail}` : "";
+    problems.push({ sig: "inbox", text: `في ${stuck.length} طلب بالوارد مستني من أكثر من نص ساعة. يعني mo مش عم يصحى، غالباً مهمة «وارد فوري» أو التوكن تبعها.${why}` });
+  }
+
+  const info = await tg("getWebhookInfo", {});
+  const r = info && info.result;
+  if (r) {
+    const want = `https://${host}/api/telegram`;
+    if (r.url !== want) {
+      const fix = await tg("setWebhook", { url: want, secret_token: webhookSecret(), allowed_updates: ["message", "callback_query"], drop_pending_updates: false });
+      problems.push({ sig: "hook-url", text: fix.ok ? "ربط تلجرام كان مفكوك ورجّعته لحالي. إذا بعتلي إشي بآخر ساعة وما رديت، ابعته كمان مرة." : "ربط تلجرام مفكوك وما قدرت أرجّعه. افتح /api/setup على الخادم." });
+    } else if (r.last_error_date && now / 1000 - r.last_error_date < 20 * 60) {
+      problems.push({ sig: "hook-err", text: `تلجرام مش عم يقدر يوصّلني رسايلك: ${String(r.last_error_message || "").slice(0, 120)}` });
+    }
+  }
+
+  const prev = all.alert || null;
+  if (!problems.length) {
+    if (prev) { await del(["alert"]); await send(all.owner.chatId, "✅ رجعت الأمور تمام. المشكلة اللي نبهتك عليها انحلّت."); }
+    return "ok";
+  }
+  const sig = problems.map((p) => p.sig).sort().join(",");
+  if (prev && prev.sig === sig && now - prev.ts < REALERT) return "quiet";
+  if (!all.owner) return "no-owner";
+  await send(all.owner.chatId, "⚠️ تنبيه من حارس mo:\n" + problems.map((p) => "• " + p.text).join("\n"));
+  await upsert("alert", { sig, ts: now });
+  return "alerted";
 }
 
 async function flush() {
