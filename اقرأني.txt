@@ -1,0 +1,22 @@
+خادم mo على Cloudflare
+
+التركيب (مرة وحدة):
+1) افتح Terminal
+2) الصق هالسطر واكبس Enter:
+   bash ~/Downloads/mo-desk/mo-cf/setup.sh
+3) المتصفح بيفتح: اكبس Allow.
+4) لما يطلب مفتاح، الصقه واكبس Enter. المفاتيح خمسة:
+   TELEGRAM_BOT_TOKEN   من BotFather على تلجرام
+   ANTHROPIC_API_KEY    من console.anthropic.com
+   GEMINI_API_KEY       من aistudio.google.com
+   APIFY_TOKEN          من console.apify.com
+   MO_FIRE_TOKEN        توكن مهمة «mo · وارد فوري» على كلود
+5) آخر سطر بيطلع عنوان الخادم. ابعته لكلود.
+
+شو جوّا:
+src/index.js    ويبهوك تلجرام، تسليم الرسائل، وتشغيل تحليل الريلز كل دقيقة
+src/store.js    المخزن على قاعدة D1 (جدول kv)
+src/reel/       تحليل الريلز والكاروسيل
+schema.sql      جدول المخزن
+seed.sql        آخر حالة من المخزن القديم
+test/run.mjs    اختبار محلي: npm test

@@ -1,0 +1,373 @@
+// خادم mo على Cloudflare Workers.
+// fetch: ويبهوك تلجرام وواجهات صغيرة. scheduled: كل دقيقة يسلّم الصادر، يشغّل تحليل ريل منتظر، ويصحّي mo إذا في وارد.
+import { bind, readAll, upsert, patch, del, claim, newId, log } from "./store.js";
+import { send, tg, webhookSecret, URL_RE, classifyLink, COMMANDS } from "./telegram.js";
+import { quickReply } from "./claude.js";
+import { wakeMo } from "./fire.js";
+import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText, CHOICES, choiceKeyboard, choiceRequest } from "./reel/index.js";
+
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+const OK = () => json({ ok: true });
+const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
+const JOB_MAX_AGE = 30 * 60 * 1000;
+
+function setup(env) {
+  bind(env);
+  // الأسرار والمتغيرات تُقرأ في باقي الكود من process.env.
+  for (const k of Object.keys(env)) if (typeof env[k] === "string") process.env[k] = env[k];
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    setup(env);
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "");
+    try {
+      if (path === "/api/telegram") return await telegram(request);
+      if (path === "/api/flush") return await flush();
+      if (path === "/api/health") return await health();
+      if (path === "/api/setup") return await setWebhook(url);
+      if (path === "/api/state") return await stateView(url);
+      if (path === "/api/say") return await say(request, url);
+      if (path === "/api/task") return await task(request, url);
+      if (path === "/api/out") return await outbox(request, url);
+      if (path === "/api/in") return await inbox(request, url);
+      return json({ ok: true, name: "mo" });
+    } catch (e) {
+      console.error(path, e.message);
+      return json({ ok: false, error: String(e.message).slice(0, 200) }, 500);
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    setup(env);
+    let all;
+    try { all = await readAll(); } catch (e) { console.error("cron read", e.message); return; }
+    try { await deliver(all); } catch (e) { console.error("cron flush", e.message); }
+    try { await wakeIfPending(all); } catch (e) { console.error("cron wake", e.message); }
+    try { await runOneJob(all); } catch (e) { console.error("cron job", e.message); }
+  },
+};
+
+// ---------- الصادر والتصحية ----------
+
+async function deliver(all) {
+  const owner = all.owner;
+  if (!owner) return { sent: 0, pending: 0 };
+  const keys = Object.keys(all).filter((k) => k.startsWith("out_")).sort();
+  let sent = 0;
+  for (const k of keys) {
+    // نحجز الرسالة قبل الإرسال حتى ما تنبعت مرتين لو تزامن طلبان.
+    if (!(await claim(k))) continue;
+    const v = all[k] || {};
+    try { await send(v.chatId || owner.chatId, String(v.text || "").slice(0, 4000)); sent++; }
+    catch (e) { console.error("flush", k, e.message); await upsert(k, v).catch(() => {}); }
+  }
+  return { sent, pending: keys.length - sent };
+}
+
+async function wakeIfPending(all) {
+  const ins = Object.keys(all).filter((k) => k.startsWith("in_"));
+  if (!ins.length) return "none";
+  const last = Number(all.wake && all.wake.ts) || 0;
+  if (Date.now() - last < COOLDOWN) return "cooldown";
+  await upsert("wake", { ts: Date.now(), count: ins.length });
+  const w = await wakeMo(`في ${ins.length} طلب بالوارد بانتظارك`);
+  return w.ok ? "fired" : `failed:${w.reason}`;
+}
+
+async function flush() {
+  const all = await readAll();
+  if (!all.owner) return json({ ok: true, sent: 0, note: "no owner" });
+  const d = await deliver(all);
+  let wake = "none";
+  try { wake = await wakeIfPending(all); } catch (e) { wake = "error"; }
+  return json({ ok: true, ...d, wake });
+}
+
+// ---------- تحليل الريلز (يشتغل من المهمة الدورية لأن التحليل أطول من مهلة الرد) ----------
+
+async function queueJobs(jobs, chatId, replyTo) {
+  await patch(jobs.map((job) => ({ operation: "upsert", key: newId("job"), value: { job, chatId, replyTo, ts: Date.now() } })));
+}
+
+async function runOneJob(all) {
+  const keys = Object.keys(all).filter((k) => k.startsWith("job_")).sort();
+  for (const k of keys) {
+    if (!(await claim(k))) continue;
+    const j = all[k] || {};
+    if (!j.job || !j.chatId) continue;
+    if (Date.now() - (j.ts || 0) > JOB_MAX_AGE) { await send(j.chatId, "في ريل ضل بالدور أكثر من نص ساعة وما تحلل. ابعته كمان مرة.").catch(() => {}); continue; }
+    await runReelJob(j.job, j.chatId, j.replyTo);
+    return; // تحليل واحد لكل تشغيلة؛ الباقي بالدقيقة الجاية
+  }
+}
+
+async function runReelJob(job, chatId, replyTo) {
+  let out, ok = false;
+  try {
+    out = await analyzeJob(job);
+    if (job.url) out = `${out}\n\nالرابط: ${job.url}`;
+    ok = true;
+  } catch (e) {
+    console.error("reel", e.code || "", e.message);
+    out = explain(e);
+  }
+  try {
+    const parts = splitText(out);
+    for (let i = 0; i < parts.length; i++) {
+      const extra = {};
+      if (i === 0 && replyTo) extra.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+      if (ok && i === parts.length - 1) extra.reply_markup = choiceKeyboard();
+      await send(chatId, parts[i], extra);
+    }
+  } catch (e) { console.error("reel send", e.message); }
+}
+
+// ---------- تلجرام ----------
+
+async function telegram(request) {
+  if (request.method !== "POST") return json({ ok: true, hint: "telegram webhook" });
+  if (!process.env.TELEGRAM_BOT_TOKEN || request.headers.get("x-telegram-bot-api-secret-token") !== webhookSecret()) return json({ ok: false }, 401);
+  const body = await request.json().catch(() => ({}));
+  if (body.callback_query) return handleChoice(body.callback_query);
+
+  const msg = body.message;
+  if (!msg || !msg.chat) return OK();
+  const chatId = msg.chat.id;
+  const text = (msg.text || msg.caption || "").trim();
+
+  try {
+    const all = await readAll();
+
+    if (!all.owner) {
+      if (text.startsWith("/start")) {
+        await upsert("owner", { chatId, name: (msg.from && msg.from.first_name) || "", username: (msg.from && msg.from.username) || "" });
+        await log(all, "ربط المالك بتلجرام");
+        await send(chatId, "أهلاً منيب. أنا mo.\nابعتلي ريل من إنستغرام وبحلله، أو اكتب لي أي مهمة أو سؤال.");
+      }
+      return OK();
+    }
+    if (all.owner.chatId !== chatId) return OK();
+
+    if (text.startsWith("/start")) {
+      await send(chatId, "موجود. ابعت ريل أو اكتب طلبك.\n/status شو بعمل هلأ\n/today خطة اليوم\n/log آخر اللي عملته");
+      return OK();
+    }
+
+    const cmd = text.split(/[\s@]/)[0].toLowerCase();
+    const STATUS_WORDS = /^(شو بتعمل|شو عم تعمل|وين وصلت|شو وضعك|حالتك)/;
+    if (cmd === "/status" || STATUS_WORDS.test(text)) { await deliver(all); await send(chatId, statusText(all)); return OK(); }
+    if (cmd === "/today") { await send(chatId, todayText(all)); return OK(); }
+    if (cmd === "/office") { await send(chatId, "مكتب mo صار تطبيق على الماك. افتحه من الـ Dock."); return OK(); }
+    if (cmd === "/log") {
+      const lines = Array.isArray(all.log) ? all.log.slice(-10) : [];
+      await send(chatId, lines.length ? "📜 آخر اللي عملته:\n" + lines.join("\n") : "السجل فاضي لسا.");
+      return OK();
+    }
+
+    await deliver(all);
+
+    // ملف فيديو مباشر.
+    const fileJob = reelEnabled() ? jobFromMessage(msg) : null;
+    if (fileJob) {
+      await queueJobs([fileJob], chatId, msg.message_id);
+      await send(chatId, "وصل الفيديو ✅ بشاهده وبرجعلك بالتحليل خلال دقيقتين أو ثلاث.");
+      return OK();
+    }
+
+    const urls = text.match(URL_RE) || [];
+    const media = urls.filter((u) => classifyLink(u) !== "link");
+
+    if (media.length) {
+      // الخادم يحلل روابط إنستغرام ويوتيوب بنفسه؛ الباقي (تيك توك مثلاً) يروح لـ mo الكامل.
+      const mine = reelEnabled() ? media.filter((u) => jobFromUrl(u)) : [];
+      const rest = media.filter((u) => !mine.includes(u));
+      const jobs = mine.map(jobFromUrl).slice(0, 3);
+      let when = "";
+      if (rest.length) {
+        await patch(rest.map((u) => ({ operation: "upsert", key: newId("in"), value: { type: "reel", src: classifyLink(u), url: u, note: text.replace(u, "").trim().slice(0, 300), ts: Date.now(), chatId } })));
+        await upsert("wake", { ts: Date.now(), count: rest.length });
+        const w = await wakeMo(`وصل ${rest.length} ريل من منيب`);
+        when = w.ok ? "بشتغل عليه هلأ، دقايق وبرجعلك." : "بحلّله وبرجعلك أول ما أصحى.";
+      }
+      if (jobs.length) {
+        await queueJobs(jobs, chatId, msg.message_id);
+        when = (when ? when + "\n" : "") + "بشاهده وبرجعلك بالتحليل خلال دقيقتين أو ثلاث.";
+      }
+      await send(chatId, (media.length === 1 ? "وصل الريل ✅ " : `وصلوا ${media.length} ريلز ✅ `) + when);
+      return OK();
+    }
+
+    if (!text) { await send(chatId, "ابعت نص أو رابط ريل."); return OK(); }
+
+    await patch([
+      { operation: "upsert", key: newId("in"), value: { type: "msg", text: text.slice(0, 4000), ts: Date.now(), chatId } },
+      { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
+    ]);
+    const w = await wakeMo(`طلب من منيب: ${text.slice(0, 300)}`);
+    const reply = await quickReply(text, summarizeState(all));
+    await send(chatId, reply || (w.ok ? "وصل 👌 بشتغل عليه هلأ وبرجعلك." : "سجّلتها وبرجعلك أول ما أصحى."));
+    return OK();
+  } catch (e) {
+    console.error("telegram", e.message);
+    try { await send(chatId, "صار خطأ عندي، جرّب كمان شوي."); } catch {}
+    return json({ ok: false });
+  }
+}
+
+// ضغطة زر تحت التحليل: تتحول لطلب في وارد mo.
+async function handleChoice(cq) {
+  try {
+    const m = cq.message;
+    const key = String(cq.data || "").startsWith("reel:") ? cq.data.slice(5) : "";
+    const all = await readAll();
+    if (!m || !m.chat || !all.owner || all.owner.chatId !== m.chat.id || !CHOICES[key]) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id });
+      return OK();
+    }
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: CHOICES[key].label });
+    await tg("editMessageReplyMarkup", { chat_id: m.chat.id, message_id: m.message_id, reply_markup: { inline_keyboard: [] } });
+    const ask = choiceRequest(key, m.text);
+    if (!ask) { await send(m.chat.id, "تمام، تجاهلته."); return OK(); }
+    await patch([
+      { operation: "upsert", key: newId("in"), value: { type: "msg", text: ask, ts: Date.now(), chatId: m.chat.id } },
+      { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
+    ]);
+    const w = await wakeMo(`منيب اختار للريل: ${CHOICES[key].label}`);
+    await send(m.chat.id, `✅ ${CHOICES[key].label}. ` + (w.ok ? "بشتغل عليها هلأ وبرجعلك." : "سجّلتها وبرجعلك أول ما أصحى."));
+  } catch (e) { console.error("choice", e.message); }
+  return OK();
+}
+
+function summarizeState(all) {
+  const s = all.state || {};
+  const parts = [];
+  if (s.now) parts.push(`يشتغل الآن: ${s.now}`);
+  if (Array.isArray(s.today) && s.today.length) parts.push(`مهام اليوم: ${s.today.map((t) => (typeof t === "string" ? t : t.title)).join("؛ ")}`);
+  if (Array.isArray(all.log) && all.log.length) parts.push(`آخر السجل: ${all.log.slice(-4).join(" | ")}`);
+  return parts.join("\n").slice(0, 1200);
+}
+
+function pendingCounts(all) {
+  const ins = Object.keys(all).filter((k) => k.startsWith("in_")).map((k) => all[k]);
+  return { reels: ins.filter((v) => v.type === "reel").length + Object.keys(all).filter((k) => k.startsWith("job_")).length, msgs: ins.filter((v) => v.type === "msg").length };
+}
+
+function statusText(all) {
+  const s = all.state || {};
+  const p = pendingCounts(all);
+  const out = [];
+  out.push(s.now ? `🟢 هلأ: ${s.now}` : "⚪ هلأ: مستني، ما في شغل شغّال.");
+  if (s.next) out.push(`⏭️ الجاي: ${s.next}`);
+  const q = [];
+  if (p.reels) q.push(`${p.reels} ريل`);
+  if (p.msgs) q.push(`${p.msgs} طلب`);
+  if (q.length) out.push(`📥 بالدور: ${q.join(" و")}`);
+  if (Array.isArray(s.today) && s.today.length) out.push(`✅ اليوم: ${s.today.filter((t) => t && t.done).length} من ${s.today.length} مهام`);
+  if (Array.isArray(s.asks) && s.asks.length) out.push(`❓ بستناك: ${s.asks[0]}`);
+  const last = Array.isArray(all.log) ? all.log.slice(-3) : [];
+  if (last.length) out.push("📜 آخر شي:\n" + last.join("\n"));
+  if (s.updated) out.push(`🕒 آخر تحديث: ${s.updated}`);
+  return out.join("\n");
+}
+
+function todayText(all) {
+  const s = all.state || {};
+  if (!Array.isArray(s.today) || !s.today.length) return "خطة اليوم لسا ما انكتبت. بتنكتب كل صباح.";
+  return "📋 خطة اليوم:\n" + s.today.map((t) => {
+    const o = typeof t === "string" ? { title: t } : t;
+    return `${o.done ? "✅" : "⬜"} ${o.title}${o.wait ? ` (ينتظر: ${o.wait})` : ""}`;
+  }).join("\n");
+}
+
+// ---------- واجهات صغيرة ----------
+
+// مفتاح داخلي محفوظ بالقاعدة نفسها (cfg.key). بيستعمله mo والمهام المجدولة اللي ما عندها وصول للقاعدة.
+function keyOk(url, all) {
+  const k = url.searchParams.get("k");
+  return !!k && !!(all.cfg && all.cfg.key) && k === all.cfg.key;
+}
+
+async function textOf(request, url) {
+  if (request.method === "POST") { const b = await request.json().catch(() => ({})); return String(b.text || "").trim(); }
+  return String(url.searchParams.get("text") || "").trim();
+}
+
+// رسالة لمنيب على تلجرام فوراً.
+async function outbox(request, url) {
+  const all = await readAll();
+  if (!keyOk(url, all)) return json({ ok: false }, 401);
+  const text = (await textOf(request, url)).slice(0, 4000);
+  if (!text) return json({ ok: false, error: "no text" }, 400);
+  if (!all.owner) return json({ ok: false, error: "no owner" }, 409);
+  try { await send(all.owner.chatId, text); return json({ ok: true, sent: true }); }
+  catch (e) { await upsert(newId("out"), { text }); return json({ ok: true, sent: false, queued: true }); }
+}
+
+// طلب جديد بوارد mo، وبيصحّيه.
+async function inbox(request, url) {
+  const all = await readAll();
+  if (!keyOk(url, all)) return json({ ok: false }, 401);
+  const text = (await textOf(request, url)).slice(0, 6000);
+  if (!text) return json({ ok: false, error: "no text" }, 400);
+  await patch([
+    { operation: "upsert", key: newId("in"), value: { type: "msg", text, ts: Date.now(), chatId: all.owner && all.owner.chatId, via: url.searchParams.get("via") || "task" } },
+    { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
+  ]);
+  const w = await wakeMo(text.slice(0, 300));
+  return json({ ok: true, woke: w.ok });
+}
+
+async function health() {
+  const need = ["TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "APIFY_TOKEN", "MO_FIRE_URL", "MO_FIRE_TOKEN"];
+  const env = {};
+  for (const k of need) env[k] = !!process.env[k];
+  let db = false, owner = false;
+  try { const all = await readAll(); db = true; owner = !!all.owner; } catch (e) { db = false; }
+  return json({ ok: db && env.TELEGRAM_BOT_TOKEN, db, owner, env });
+}
+
+// يسجّل ويبهوك تلجرام على عنوان هذا الخادم نفسه. آمن للفتح أكثر من مرة.
+async function setWebhook(url) {
+  if (!process.env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: "TELEGRAM_BOT_TOKEN missing" }, 500);
+  const r = await tg("setWebhook", { url: `https://${url.host}/api/telegram`, secret_token: webhookSecret(), allowed_updates: ["message", "callback_query"], drop_pending_updates: false });
+  await tg("setMyCommands", { commands: COMMANDS });
+  return json({ ok: !!r.ok, description: r.description || "" });
+}
+
+async function stateView(url) {
+  const all = await readAll();
+  if (!keyOk(url, all)) return json({ ok: false }, 401);
+  return json({ ok: true, state: all.state || {}, log: Array.isArray(all.log) ? all.log : [], queue: pendingCounts(all), now: Date.now() });
+}
+
+async function say(request, url) {
+  if (request.method !== "POST") return json({ ok: false }, 405);
+  const all = await readAll();
+  if (!keyOk(url, all)) return json({ ok: false }, 401);
+  const body = await request.json().catch(() => ({}));
+  const text = String(body.text || "").trim().slice(0, 4000);
+  if (!text) return json({ ok: false }, 400);
+  await upsert(newId("in"), { type: "msg", text, ts: Date.now(), chatId: all.owner && all.owner.chatId, via: "office" });
+  const w = await wakeMo(`طلب من منيب (المكتب): ${text.slice(0, 300)}`);
+  return json({ ok: true, woke: w.ok });
+}
+
+async function task(request, url) {
+  if (request.method !== "POST") return json({ ok: false }, 405);
+  const all = await readAll();
+  if (!keyOk(url, all)) return json({ ok: false }, 401);
+  const body = await request.json().catch(() => ({}));
+  const titles = (Array.isArray(body.titles) ? body.titles : []).map((t) => String(t || "").trim()).filter(Boolean).slice(0, 12);
+  const done = body.done !== false;
+  if (!titles.length) return json({ ok: false }, 400);
+  const state = all.state || {};
+  const today = Array.isArray(state.today) ? state.today.map((t) => ({ ...t })) : [];
+  const hit = [];
+  for (const t of today) if (titles.includes(String(t.title || "").trim())) { t.done = done; hit.push(t.title); }
+  if (!hit.length) return json({ ok: false, error: "no-match" }, 404);
+  const next = (today.find((t) => !t.done) || {}).title || "";
+  await upsert("state", { ...state, today, next });
+  return json({ ok: true, today });
+}

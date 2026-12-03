@@ -1,0 +1,18 @@
+name = "mo"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mo"
+database_id = "3d5b22f8-bb7f-4edf-af5f-56d442496eb8"
+
+[vars]
+MO_FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/trig_016Qj1Nj7agWESPe1Rj4Tto4/fire"
+
+[observability]
+enabled = true
