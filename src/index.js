@@ -1,6 +1,6 @@
 // خادم mo على Cloudflare Workers.
 // fetch: ويبهوك تلجرام وواجهات صغيرة. scheduled: كل دقيقة يسلّم الصادر، يشغّل تحليل ريل منتظر، ويصحّي mo إذا في وارد.
-import { bind, readAll, upsert, patch, del, claim, newId, log } from "./store.js";
+import { bind, readAll, dump, upsert, patch, del, claim, newId, log } from "./store.js";
 import { send, tg, webhookSecret, URL_RE, classifyLink, COMMANDS } from "./telegram.js";
 import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
@@ -8,11 +8,12 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-03 watchdog";
+const VERSION = "2026-12-03 backup";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
 const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
+const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
 
 function setup(env) {
   bind(env);
@@ -49,6 +50,7 @@ export default {
     try { await deliver(all); } catch (e) { console.error("cron flush", e.message); }
     try { await wakeIfPending(all); } catch (e) { console.error("cron wake", e.message); }
     try { await runOneJob(all); } catch (e) { console.error("cron job", e.message); }
+    try { await weeklyBackup(all, !!event.backup); } catch (e) { console.error("cron backup", e.message); }
     // الحارس: كل ربع ساعة يفحص وينبّه منيب على تلجرام إذا في إشي عالق.
     const t = new Date(event.scheduledTime || Date.now());
     if (event.watchdog || t.getUTCMinutes() % 15 === 0) {
@@ -83,6 +85,31 @@ async function wakeIfPending(all) {
   const w = await wakeMo(`في ${ins.length} طلب بالوارد بانتظارك`);
   if (!w.ok) await upsert("wake", { ts: Date.now(), count: ins.length, fail: String(w.reason || "?").slice(0, 120) });
   return w.ok ? "fired" : `failed:${w.reason}`;
+}
+
+// ---------- النسخة الاحتياطية ----------
+// مرة بالأسبوع، بالنهار بتوقيت غزة: ملف بكل محتوى القاعدة بيوصل منيب على تلجرام.
+
+function gazaHour(d = new Date()) {
+  return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Gaza", hour: "2-digit", hour12: false }).format(d));
+}
+
+async function weeklyBackup(all, force = false) {
+  if (!all.owner) return "no-owner";
+  const last = Number(all.backup && all.backup.ts) || 0;
+  const h = gazaHour();
+  if (!force && (Date.now() - last < BACKUP_EVERY || h < 9 || h >= 22)) return "not-yet";
+  await upsert("backup", { ts: Date.now() }); // نحجز قبل الإرسال حتى ما ينبعت مرتين
+  const rows = await dump();
+  const day = new Date().toISOString().slice(0, 10);
+  const file = new Blob([JSON.stringify({ db: "mo", at: new Date().toISOString(), rows }, null, 1)], { type: "application/json" });
+  const form = new FormData();
+  form.append("chat_id", String(all.owner.chatId));
+  form.append("caption", `🗄️ نسخة mo الاحتياطية · ${day}\n${rows.length} سطر. خليها هون، بترجّع منها القاعدة لو صار إشي.`);
+  form.append("document", file, `mo-backup-${day}.json`);
+  const r = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
+  if (!r.ok) { await upsert("backup", { ts: last }); throw new Error(`backup send ${r.status}`); }
+  return "sent";
 }
 
 // ---------- الحارس ----------

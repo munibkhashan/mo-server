@@ -10,6 +10,12 @@ export async function readAll() {
   return out;
 }
 
+// كل الأسطر كما هي (للنسخة الاحتياطية).
+export async function dump() {
+  const { results } = await DB.prepare("SELECT key, value, updated FROM kv ORDER BY key").all();
+  return results || [];
+}
+
 export async function patch(items) {
   if (!items.length) return;
   const now = Date.now();

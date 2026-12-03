@@ -21,13 +21,14 @@ function exec(st) {
 const get = (k) => (rows.has(k) ? JSON.parse(rows.get(k)) : undefined);
 const keys = (p) => [...rows.keys()].filter((k) => k.startsWith(p));
 
-const sent = [], calls = [];
+const sent = [], calls = [], docs = [];
 let hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", pending_update_count: 0 };
 globalThis.fetch = async (url, init = {}) => {
   url = String(url); calls.push(url.replace(/bot[^/]+/, "botX").split("?")[0]);
   const J = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers });
   if (url.includes("api.telegram.org")) {
     if (url.endsWith("/sendMessage")) { sent.push(JSON.parse(init.body)); return J({ ok: true }); }
+    if (url.endsWith("/sendDocument")) { const f = init.body; docs.push({ chat: f.get("chat_id"), cap: f.get("caption"), json: JSON.parse(await f.get("document").text()), name: f.get("document").name }); return J({ ok: true }); }
     if (url.endsWith("/getWebhookInfo")) return J({ ok: true, result: hookInfo });
     return J({ ok: true });
   }
@@ -52,6 +53,7 @@ const msg = (text, extra = {}) => ({ message: { message_id: 7, chat: { id: 55 },
 
 // 1) بدون السر: مرفوض
 assert.equal((await tgPost(msg("hi"), { "Content-Type": "application/json" })).status, 401);
+rows.set("backup", JSON.stringify({ ts: Date.now() }));
 // 2) ربط المالك
 await tgPost(msg("/start")); assert.equal(get("owner").chatId, 55);
 // 3) شخص آخر: يتجاهله
@@ -99,4 +101,8 @@ hookInfo = { url: "https://old.example/api/telegram" }; const c0 = calls.length;
 await wd(); assert.ok(calls.slice(c0).some((u) => u.endsWith("/setWebhook")), "رجّع الربط لحاله"); assert.match(sent.at(-1).text, /رجّعته لحالي/);
 hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", last_error_date: Math.floor(Date.now() / 1000) - 60, last_error_message: "Wrong response" };
 await wd(); assert.match(sent.at(-1).text, /مش عم يقدر يوصّلني/);
+// 14) النسخة الاحتياطية
+const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
+await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);
+assert.equal(bk.chat, "55"); assert.match(bk.name, /^mo-backup-\d{4}-\d\d-\d\d\.json$/); assert.ok(bk.json.rows.some((r) => r.key === "owner")); assert.match(bk.cap, /نسخة mo الاحتياطية/);
 console.log("كل الاختبارات نجحت ·", writes, "كتابة بالمخزن خلال الاختبار");
