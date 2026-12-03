@@ -8,6 +8,7 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
+const VERSION = "2026-12-03 github";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 
@@ -325,7 +326,7 @@ async function health() {
   for (const k of need) env[k] = !!process.env[k];
   let db = false, owner = false;
   try { const all = await readAll(); db = true; owner = !!all.owner; } catch (e) { db = false; }
-  return json({ ok: db && env.TELEGRAM_BOT_TOKEN, db, owner, env });
+  return json({ ok: db && env.TELEGRAM_BOT_TOKEN, db, owner, env, version: VERSION });
 }
 
 // يسجّل ويبهوك تلجرام على عنوان هذا الخادم نفسه. آمن للفتح أكثر من مرة.
