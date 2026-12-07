@@ -8,12 +8,14 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-03 backup";
+const VERSION = "2026-12-07 morning-watch";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
 const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
 const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
+const MORNING_LATE = 8 * 60 + 30;   // إذا الساعة ٨:٣٠ بتوقيت غزة وخطة الصبح ما وصلت، الحارس بينبّه
+const MORNING_UNTIL = 13 * 60;      // بعد الضهر ما عاد في داعي للتنبيه
 
 function setup(env) {
   bind(env);
@@ -54,7 +56,7 @@ export default {
     // الحارس: كل ربع ساعة يفحص وينبّه منيب على تلجرام إذا في إشي عالق.
     const t = new Date(event.scheduledTime || Date.now());
     if (event.watchdog || t.getUTCMinutes() % 15 === 0) {
-      try { await watchdog(all, new URL(`https://${env.HOST || "mo.29nt2vnpm4.workers.dev"}`).host); } catch (e) { console.error("cron watchdog", e.message); }
+      try { await watchdog(all, new URL(`https://${env.HOST || "mo.29nt2vnpm4.workers.dev"}`).host, event.now); } catch (e) { console.error("cron watchdog", e.message); }
     }
   },
 };
@@ -94,6 +96,13 @@ function gazaHour(d = new Date()) {
   return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Gaza", hour: "2-digit", hour12: false }).format(d));
 }
 
+// التاريخ بتوقيت غزة YYYY-MM-DD والدقيقة من بداية اليوم.
+function gazaClock(d = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d).map((p) => [p.type, p.value]));
+  const h = Number(parts.hour) % 24;
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: h * 60 + Number(parts.minute) };
+}
+
 async function weeklyBackup(all, force = false) {
   if (!all.owner) return "no-owner";
   const last = Number(all.backup && all.backup.ts) || 0;
@@ -114,14 +123,20 @@ async function weeklyBackup(all, force = false) {
 
 // ---------- الحارس ----------
 
-async function watchdog(all, host) {
-  const now = Date.now();
+async function watchdog(all, host, at) {
+  const now = at || Date.now(); // at للاختبارات فقط
   const problems = [];
 
   const stuck = Object.keys(all).filter((k) => k.startsWith("in_") && now - (Number(all[k] && all[k].ts) || now) > STUCK);
   if (stuck.length) {
     const why = all.wake && all.wake.fail ? `\nآخر محاولة تصحية فشلت: ${all.wake.fail}` : "";
     problems.push({ sig: "inbox", text: `في ${stuck.length} طلب بالوارد مستني من أكثر من نص ساعة. يعني mo مش عم يصحى، غالباً مهمة «وارد فوري» أو التوكن تبعها.${why}` });
+  }
+
+  // خطة الصبح: مهمة «بداية اليوم» بتكتب المفتاح morning بتاريخ اليوم لما تخلص.
+  const g = gazaClock(new Date(now));
+  if (g.minutes >= MORNING_LATE && g.minutes < MORNING_UNTIL && !(all.morning && all.morning.date === g.date)) {
+    problems.push({ sig: "morning", text: "خطة الصبح ما وصلت اليوم. مهمة «بداية اليوم» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها بالمهام المجدولة." });
   }
 
   const info = await tg("getWebhookInfo", {});

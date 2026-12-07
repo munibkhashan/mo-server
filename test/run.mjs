@@ -91,6 +91,8 @@ const n0 = keys("in_").length; const i = await (await worker.fetch(new Request(`
 // 13) الحارس
 const wd = () => worker.scheduled({ watchdog: true }, env, {});
 for (const x of keys("in_")) rows.delete(x);
+const gazaDate = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+rows.set("morning", JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() }));
 let s0 = sent.length; await wd(); assert.equal(sent.length, s0, "كله تمام: ما في تنبيه");
 rows.set("in_old", JSON.stringify({ type: "msg", text: "قديم", ts: Date.now() - 40 * 60 * 1000 }));
 rows.set("wake", JSON.stringify({ ts: Date.now() }));
@@ -101,6 +103,15 @@ hookInfo = { url: "https://old.example/api/telegram" }; const c0 = calls.length;
 await wd(); assert.ok(calls.slice(c0).some((u) => u.endsWith("/setWebhook")), "رجّع الربط لحاله"); assert.match(sent.at(-1).text, /رجّعته لحالي/);
 hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", last_error_date: Math.floor(Date.now() / 1000) - 60, last_error_message: "Wrong response" };
 await wd(); assert.match(sent.at(-1).text, /مش عم يقدر يوصّلني/);
+hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram" };
+// 13ب) خطة الصبح: الساعة ٩ بتوقيت غزة بيوم ما فيه علامة morning بينبّه، وقبل ٨:٣٠ لا
+rows.delete("alert");
+const nine = Date.parse("2030-01-15T07:00:00Z"); // ٩ الصبح بغزة (شتاء +٢)
+s0 = sent.length; await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T06:00:00Z") }, env, {}); assert.equal(sent.length, s0, "قبل ٨:٣٠ ما في تنبيه");
+await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.match(sent.at(-1).text, /خطة الصبح ما وصلت/); assert.equal(get("alert").sig, "morning");
+rows.set("morning", JSON.stringify({ date: "2030-01-15", ts: nine }));
+await worker.scheduled({ watchdog: true, now: nine + 60000 }, env, {}); assert.match(sent.at(-1).text, /رجعت الأمور تمام/);
+rows.set("morning", JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() }));
 // 14) النسخة الاحتياطية
 const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
 await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);
