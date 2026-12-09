@@ -111,7 +111,18 @@ s0 = sent.length; await worker.scheduled({ watchdog: true, now: Date.parse("2030
 await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.match(sent.at(-1).text, /خطة الصبح ما وصلت/); assert.equal(get("alert").sig, "morning");
 rows.set("morning", JSON.stringify({ date: "2030-01-15", ts: nine }));
 await worker.scheduled({ watchdog: true, now: nine + 60000 }, env, {}); assert.match(sent.at(-1).text, /رجعت الأمور تمام/);
+// 13ج) بعد الساعة ١ التنبيه بينتهي بدون «تمام» إذا الخطة لسا ما وصلت
+rows.delete("morning"); rows.delete("alert");
+await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.equal(get("alert").sig, "morning");
+s0 = sent.length; await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T11:30:00Z") }, env, {});
+assert.equal(sent.length, s0, "انتهاء التنبيه مش حل"); assert.equal(get("alert"), undefined);
 rows.set("morning", JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() }));
+// 13د) التذكيرات المؤقتة
+const T = Date.now();
+rows.set("rem_a", JSON.stringify({ at: T + 60000, text: "⏰ بعد ١٥ دقيقة: اجتماع" }));
+rows.set("rem_old", JSON.stringify({ at: T - 3 * 3600000, text: "قديم" }));
+s0 = sent.length; await worker.scheduled({ now: T }, env, {}); assert.equal(sent.length, s0, "مش وقته"); assert.ok(get("rem_a")); assert.equal(get("rem_old"), undefined, "القديم انحذف بدون إرسال");
+await worker.scheduled({ now: T + 61000 }, env, {}); assert.equal(sent.at(-1).text, "⏰ بعد ١٥ دقيقة: اجتماع"); assert.equal(get("rem_a"), undefined);
 // 14) النسخة الاحتياطية
 const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
 await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);

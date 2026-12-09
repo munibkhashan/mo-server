@@ -8,7 +8,7 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-07 morning-watch";
+const VERSION = "2026-12-09 reminders";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
@@ -50,6 +50,7 @@ export default {
     let all;
     try { all = await readAll(); } catch (e) { console.error("cron read", e.message); return; }
     try { await deliver(all); } catch (e) { console.error("cron flush", e.message); }
+    try { await dueReminders(all, event.now); } catch (e) { console.error("cron remind", e.message); }
     try { await wakeIfPending(all); } catch (e) { console.error("cron wake", e.message); }
     try { await runOneJob(all); } catch (e) { console.error("cron job", e.message); }
     try { await weeklyBackup(all, !!event.backup); } catch (e) { console.error("cron backup", e.message); }
@@ -76,6 +77,25 @@ async function deliver(all) {
     catch (e) { console.error("flush", k, e.message); await upsert(k, v).catch(() => {}); }
   }
   return { sent, pending: keys.length - sent };
+}
+
+// تذكيرات مؤقتة: أي مهمة بتكتب rem_<أي إشي> = {"at": وقت بالملّي ثانية, "text": "..."}، والخادم بيبعتها لما يجي وقتها.
+// التذكير اللي فاته أكثر من ساعتين (الخادم كان واقف مثلاً) بينحذف بدون إرسال.
+const REMIND_STALE = 2 * 60 * 60 * 1000;
+async function dueReminders(all, at) {
+  const now = at || Date.now();
+  if (!all.owner) return 0;
+  let sent = 0;
+  for (const k of Object.keys(all).filter((k) => k.startsWith("rem_")).sort()) {
+    const v = all[k] || {};
+    const when = Number(v.at) || 0;
+    if (!when || when > now) continue;
+    if (!(await claim(k))) continue;
+    if (now - when > REMIND_STALE) continue;
+    try { await send(v.chatId || all.owner.chatId, String(v.text || "").slice(0, 4000)); sent++; }
+    catch (e) { console.error("remind", k, e.message); await upsert(k, v).catch(() => {}); }
+  }
+  return sent;
 }
 
 async function wakeIfPending(all) {
@@ -153,7 +173,12 @@ async function watchdog(all, host, at) {
 
   const prev = all.alert || null;
   if (!problems.length) {
-    if (prev) { await del(["alert"]); await send(all.owner.chatId, "✅ رجعت الأمور تمام. المشكلة اللي نبهتك عليها انحلّت."); }
+    if (prev) {
+      await del(["alert"]);
+      // تنبيه خطة الصبح بينتهي لحاله الساعة ١ الضهر؛ هاد مش حل، فما منبعت «تمام» إلا إذا الخطة وصلت فعلاً.
+      const morningStillMissing = prev.sig === "morning" && !(all.morning && all.morning.date === g.date);
+      if (!morningStillMissing) await send(all.owner.chatId, "✅ رجعت الأمور تمام. المشكلة اللي نبهتك عليها انحلّت.");
+    }
     return "ok";
   }
   const sig = problems.map((p) => p.sig).sort().join(",");
