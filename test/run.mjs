@@ -92,7 +92,8 @@ const n0 = keys("in_").length; const i = await (await worker.fetch(new Request(`
 const wd = () => worker.scheduled({ watchdog: true }, env, {});
 for (const x of keys("in_")) rows.delete(x);
 const gazaDate = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-rows.set("morning", JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() }));
+const beatToday = () => { for (const k of ["morning", "beat_mail", "beat_community"]) rows.set(k, JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() })); };
+beatToday();
 let s0 = sent.length; await wd(); assert.equal(sent.length, s0, "كله تمام: ما في تنبيه");
 rows.set("in_old", JSON.stringify({ type: "msg", text: "قديم", ts: Date.now() - 40 * 60 * 1000 }));
 rows.set("wake", JSON.stringify({ ts: Date.now() }));
@@ -112,17 +113,25 @@ await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.match(sen
 rows.set("morning", JSON.stringify({ date: "2030-01-15", ts: nine }));
 await worker.scheduled({ watchdog: true, now: nine + 60000 }, env, {}); assert.match(sent.at(-1).text, /رجعت الأمور تمام/);
 // 13ج) بعد الساعة ١ التنبيه بينتهي بدون «تمام» إذا الخطة لسا ما وصلت
-rows.delete("morning"); rows.delete("alert");
+rows.delete("morning"); rows.delete("alert"); rows.set("beat_mail", JSON.stringify({ date: "2030-01-15" }));
 await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.equal(get("alert").sig, "morning");
 s0 = sent.length; await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T11:30:00Z") }, env, {});
 assert.equal(sent.length, s0, "انتهاء التنبيه مش حل"); assert.equal(get("alert"), undefined);
-rows.set("morning", JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() }));
+beatToday();
 // 13د) التذكيرات المؤقتة
 const T = Date.now();
 rows.set("rem_a", JSON.stringify({ at: T + 60000, text: "⏰ بعد ١٥ دقيقة: اجتماع" }));
 rows.set("rem_old", JSON.stringify({ at: T - 3 * 3600000, text: "قديم" }));
 s0 = sent.length; await worker.scheduled({ now: T }, env, {}); assert.equal(sent.length, s0, "مش وقته"); assert.ok(get("rem_a")); assert.equal(get("rem_old"), undefined, "القديم انحذف بدون إرسال");
 await worker.scheduled({ now: T + 61000 }, env, {}); assert.equal(sent.at(-1).text, "⏰ بعد ١٥ دقيقة: اجتماع"); assert.equal(get("rem_a"), undefined);
+// 13هـ) نبض الإيميلات والخميس (15 يناير 2030 ثلاثاء، 17 خميس)
+rows.delete("alert"); rows.set("morning", JSON.stringify({ date: "2030-01-15" }));
+await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T09:00:00Z") }, env, {}); assert.match(sent.at(-1).text, /فرز الإيميلات ما اشتغل/); assert.equal(get("alert").sig, "mail");
+rows.set("beat_mail", JSON.stringify({ date: "2030-01-15" }));
+await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T09:15:00Z") }, env, {}); assert.match(sent.at(-1).text, /رجعت الأمور تمام/);
+rows.set("morning", JSON.stringify({ date: "2030-01-17" })); rows.set("beat_mail", JSON.stringify({ date: "2030-01-17" }));
+await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-17T09:30:00Z") }, env, {}); assert.match(sent.at(-1).text, /تذكيرات لقاء المجتمع ما انجدولت/); assert.equal(get("alert").sig, "community");
+rows.delete("alert"); beatToday();
 // 14) النسخة الاحتياطية
 const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
 await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);

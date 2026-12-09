@@ -8,14 +8,19 @@ import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-09 reminders";
+const VERSION = "2026-12-09 beats";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
 const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
 const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
-const MORNING_LATE = 8 * 60 + 30;   // إذا الساعة ٨:٣٠ بتوقيت غزة وخطة الصبح ما وصلت، الحارس بينبّه
-const MORNING_UNTIL = 13 * 60;      // بعد الضهر ما عاد في داعي للتنبيه
+// نبض المهام: كل مهمة مجدولة بتكتب علامة {date: "YYYY-MM-DD"} لما تخلص. إذا وصل الوقت (بتوقيت غزة) والعلامة مش لليوم، الحارس بينبّه.
+// days: أيام الأسبوع (0 = الأحد)؛ بدونها يعني كل يوم. مهمة جديدة = سطر جديد هون + كتابة العلامة بتعليماتها.
+const BEATS = [
+  { sig: "morning", key: "morning", from: 8 * 60 + 30, until: 13 * 60, text: "خطة الصبح ما وصلت اليوم. مهمة «بداية اليوم» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها بالمهام المجدولة." },
+  { sig: "mail", key: "beat_mail", from: 10 * 60 + 30, until: 14 * 60, text: "فرز الإيميلات ما اشتغل اليوم. مهمة «الإيميلات المهمة» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها." },
+  { sig: "community", key: "beat_community", days: [4], from: 11 * 60 + 15, until: 13 * 60, text: "تذكيرات لقاء المجتمع ما انجدولت اليوم. اللقاء 3 عصراً بتوقيت دبي: https://us02web.zoom.us/j/82397989045" },
+];
 
 function setup(env) {
   bind(env);
@@ -120,7 +125,8 @@ function gazaHour(d = new Date()) {
 function gazaClock(d = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d).map((p) => [p.type, p.value]));
   const h = Number(parts.hour) % 24;
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: h * 60 + Number(parts.minute) };
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  return { date, minutes: h * 60 + Number(parts.minute), weekday: new Date(`${date}T12:00:00Z`).getUTCDay() };
 }
 
 async function weeklyBackup(all, force = false) {
@@ -153,10 +159,11 @@ async function watchdog(all, host, at) {
     problems.push({ sig: "inbox", text: `في ${stuck.length} طلب بالوارد مستني من أكثر من نص ساعة. يعني mo مش عم يصحى، غالباً مهمة «وارد فوري» أو التوكن تبعها.${why}` });
   }
 
-  // خطة الصبح: مهمة «بداية اليوم» بتكتب المفتاح morning بتاريخ اليوم لما تخلص.
   const g = gazaClock(new Date(now));
-  if (g.minutes >= MORNING_LATE && g.minutes < MORNING_UNTIL && !(all.morning && all.morning.date === g.date)) {
-    problems.push({ sig: "morning", text: "خطة الصبح ما وصلت اليوم. مهمة «بداية اليوم» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها بالمهام المجدولة." });
+  const missing = (b) => !(all[b.key] && all[b.key].date === g.date);
+  for (const b of BEATS) {
+    if (b.days && !b.days.includes(g.weekday)) continue;
+    if (g.minutes >= b.from && g.minutes < b.until && missing(b)) problems.push({ sig: b.sig, text: b.text });
   }
 
   const info = await tg("getWebhookInfo", {});
@@ -175,9 +182,10 @@ async function watchdog(all, host, at) {
   if (!problems.length) {
     if (prev) {
       await del(["alert"]);
-      // تنبيه خطة الصبح بينتهي لحاله الساعة ١ الضهر؛ هاد مش حل، فما منبعت «تمام» إلا إذا الخطة وصلت فعلاً.
-      const morningStillMissing = prev.sig === "morning" && !(all.morning && all.morning.date === g.date);
-      if (!morningStillMissing) await send(all.owner.chatId, "✅ رجعت الأمور تمام. المشكلة اللي نبهتك عليها انحلّت.");
+      // تنبيه النبض بينتهي لحاله بآخر نافذته؛ هاد مش حل، فما منبعت «تمام» إذا العلامة لسا ناقصة.
+      const sigs = String(prev.sig || "").split(",");
+      const stillMissing = BEATS.some((b) => sigs.includes(b.sig) && missing(b));
+      if (!stillMissing) await send(all.owner.chatId, "✅ رجعت الأمور تمام. المشكلة اللي نبهتك عليها انحلّت.");
     }
     return "ok";
   }
