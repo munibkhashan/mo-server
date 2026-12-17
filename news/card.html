@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<!-- بطاقة خبر كلود لمجتمع نادي. مبنية على قالب my-brand (glossary night). غيّر النص فقط عبر render.py -->
+<style>
+@font-face{font-family:"Thmanyah Sans";font-weight:900;src:url("fonts/thmanyahsans-Black.woff2") format("woff2")}
+@font-face{font-family:"Thmanyah Sans";font-weight:500;src:url("fonts/thmanyahsans-Medium.woff2") format("woff2")}
+@font-face{font-family:"Thmanyah Sans";font-weight:400;src:url("fonts/thmanyahsans-Regular.woff2") format("woff2")}
+@font-face{font-family:"Sora";font-weight:600;src:url("fonts/sora-600.woff2") format("woff2")}
+@font-face{font-family:"Martian Mono";font-weight:400;src:url("fonts/martian-mono-400.woff2") format("woff2")}
+html,body{margin:0;background:#0A0F1C}
+.c{width:1080px;height:1350px;position:relative;overflow:hidden;background:#0A0F1C;color:#F5F7FA;font-family:"Thmanyah Sans",sans-serif}
+.glow1{position:absolute;left:160px;top:200px;width:860px;height:700px;border-radius:50%;background:radial-gradient(closest-side,rgba(46,91,255,.55),transparent);filter:blur(40px)}
+.glow2{position:absolute;left:-280px;top:880px;width:680px;height:560px;border-radius:50%;background:radial-gradient(closest-side,rgba(31,58,110,.75),transparent);filter:blur(40px)}
+.in{position:absolute;inset:0;box-sizing:border-box;padding:80px;display:flex;flex-direction:column;background-image:radial-gradient(rgba(245,247,250,.07) 1px,transparent 1px);background-size:24px 24px}
+.mono{font-family:"Martian Mono",monospace;letter-spacing:.06em;text-transform:uppercase;direction:ltr;color:#8A94A6;font-size:20px}
+.top{display:flex;justify-content:space-between;align-items:center;direction:ltr}
+.brand{display:flex;align-items:center;gap:14px;font-family:"Sora",sans-serif;font-weight:600;font-size:28px;letter-spacing:-.02em}
+.brand img{width:52px;height:33px}
+.mid{flex:1;display:flex;flex-direction:column;justify-content:center;gap:0}
+.row{display:flex;justify-content:space-between;align-items:center}
+.tile{width:112px;height:112px;border-radius:28px;background:#111A2E;border:1px solid rgba(245,247,250,.12);display:flex;align-items:center;justify-content:center}
+.tile svg{width:64px;height:64px;fill:#D97757}
+.lab-ar{font-size:30px;word-spacing:.2em;font-weight:500;color:#A3ADBF}
+.head{margin:56px 0 0;font-weight:900;font-size:{{size}}px;line-height:1.28;text-wrap:balance;word-break:keep-all}
+.head .w{color:#C6FF3D}
+.rule{height:1px;background:rgba(245,247,250,.14);margin:56px 0 36px}
+.sub{display:flex;justify-content:space-between;align-items:flex-start;gap:56px}
+.why{text-wrap:pretty;font-size:36px;line-height:1.6;color:#D5DAE3;font-weight:400;max-width:640px;margin:0}
+.en{font-family:"Sora",sans-serif;font-weight:600;font-size:26px;color:#8A94A6;direction:ltr;text-align:left;max-width:300px;line-height:1.4;padding-top:8px}
+.ft{display:flex;justify-content:space-between;align-items:center;direction:ltr;padding-top:28px;border-top:1px solid rgba(245,247,250,.14)}
+.ft .go{color:#C6FF3D}
+</style>
+</head>
+<body>
+<div class="c">
+  <div class="glow1"></div><div class="glow2"></div>
+  <div class="in">
+    <div class="top">
+      <div class="brand"><img src="munib-mark-lime.svg" alt=""><span>Munib</span></div>
+      <div class="mono">{{kick}}</div>
+    </div>
+    <div class="mid">
+      <div class="row">
+        <div class="lab-ar">{{label}}</div>
+        <div class="tile">{{claude_svg}}</div>
+      </div>
+      <h1 class="head">{{headline_html}}</h1>
+      <div class="rule"></div>
+      <div class="sub">
+        <p class="why">{{why}}</p>
+        <div class="en">{{en}}</div>
+      </div>
+    </div>
+    <div class="ft mono">
+      <span>SOURCE · {{source}}</span>
+      <span class="go">NADI.ONLINE/C/CLAUDE</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

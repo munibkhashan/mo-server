@@ -16,6 +16,17 @@ export async function send(chatId, text, extra = {}) {
   return r.json();
 }
 
+// صورة من رابط عام (مثل /cards/xxx.jpg على نفس الخادم) مع كابشن قصير.
+export async function sendPhoto(chatId, photo, caption = "", extra = {}) {
+  const r = await fetch(`${base()}/sendPhoto`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, photo, caption: String(caption || "").slice(0, 1024), ...extra }),
+  });
+  if (!r.ok) throw new Error(`telegram photo ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
 export async function tg(method, body) {
   const r = await fetch(`${base()}/${method}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   return r.json().catch(() => ({}));
@@ -25,6 +36,7 @@ export const COMMANDS = [
   { command: "status", description: "شو بعمل هلأ" },
   { command: "today", description: "خطة اليوم" },
   { command: "log", description: "آخر اللي عملته" },
+  { command: "news", description: "أخبار نادي المستنية موافقتك" },
 ];
 
 export const URL_RE = /https?:\/\/[^\s<>"']+/gi;

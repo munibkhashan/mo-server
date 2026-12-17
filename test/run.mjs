@@ -21,13 +21,15 @@ function exec(st) {
 const get = (k) => (rows.has(k) ? JSON.parse(rows.get(k)) : undefined);
 const keys = (p) => [...rows.keys()].filter((k) => k.startsWith(p));
 
-const sent = [], calls = [], docs = [];
+const sent = [], calls = [], docs = [], photos = [], marks = [];
 let hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", pending_update_count: 0 };
 globalThis.fetch = async (url, init = {}) => {
   url = String(url); calls.push(url.replace(/bot[^/]+/, "botX").split("?")[0]);
   const J = (o, status = 200, headers = {}) => new Response(JSON.stringify(o), { status, headers });
   if (url.includes("api.telegram.org")) {
-    if (url.endsWith("/sendMessage")) { sent.push(JSON.parse(init.body)); return J({ ok: true }); }
+    if (url.endsWith("/sendMessage")) { sent.push(JSON.parse(init.body)); return J({ ok: true, result: { message_id: 1000 + sent.length } }); }
+    if (url.endsWith("/sendPhoto")) { const b = JSON.parse(init.body); photos.push(b); return J({ ok: true, result: { message_id: 5000 + photos.length } }); }
+    if (url.endsWith("/editMessageReplyMarkup")) { marks.push(JSON.parse(init.body)); return J({ ok: true }); }
     if (url.endsWith("/sendDocument")) { const f = init.body; docs.push({ chat: f.get("chat_id"), cap: f.get("caption"), json: JSON.parse(await f.get("document").text()), name: f.get("document").name }); return J({ ok: true }); }
     if (url.endsWith("/getWebhookInfo")) return J({ ok: true, result: hookInfo });
     return J({ ok: true });
@@ -92,7 +94,7 @@ const n0 = keys("in_").length; const i = await (await worker.fetch(new Request(`
 const wd = () => worker.scheduled({ watchdog: true }, env, {});
 for (const x of keys("in_")) rows.delete(x);
 const gazaDate = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-const beatToday = () => { for (const k of ["morning", "beat_mail", "beat_community"]) rows.set(k, JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() })); };
+const beatToday = () => { for (const k of ["morning", "beat_mail", "beat_community", "beat_news"]) rows.set(k, JSON.stringify({ date: gazaDate(new Date()), ts: Date.now() })); };
 beatToday();
 let s0 = sent.length; await wd(); assert.equal(sent.length, s0, "كله تمام: ما في تنبيه");
 rows.set("in_old", JSON.stringify({ type: "msg", text: "قديم", ts: Date.now() - 40 * 60 * 1000 }));
@@ -113,7 +115,7 @@ await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.match(sen
 rows.set("morning", JSON.stringify({ date: "2030-01-15", ts: nine }));
 await worker.scheduled({ watchdog: true, now: nine + 60000 }, env, {}); assert.match(sent.at(-1).text, /رجعت الأمور تمام/);
 // 13ج) بعد الساعة ١ التنبيه بينتهي بدون «تمام» إذا الخطة لسا ما وصلت
-rows.delete("morning"); rows.delete("alert"); rows.set("beat_mail", JSON.stringify({ date: "2030-01-15" }));
+rows.delete("morning"); rows.delete("alert"); rows.set("beat_mail", JSON.stringify({ date: "2030-01-15" })); rows.set("beat_news", JSON.stringify({ date: "2030-01-15" }));
 await worker.scheduled({ watchdog: true, now: nine }, env, {}); assert.equal(get("alert").sig, "morning");
 s0 = sent.length; await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T11:30:00Z") }, env, {});
 assert.equal(sent.length, s0, "انتهاء التنبيه مش حل"); assert.equal(get("alert"), undefined);
@@ -132,6 +134,28 @@ await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-15T09:15:00Z")
 rows.set("morning", JSON.stringify({ date: "2030-01-17" })); rows.set("beat_mail", JSON.stringify({ date: "2030-01-17" }));
 await worker.scheduled({ watchdog: true, now: Date.parse("2030-01-17T09:30:00Z") }, env, {}); assert.match(sent.at(-1).text, /تذكيرات لقاء المجتمع ما انجدولت/); assert.equal(get("alert").sig, "community");
 rows.delete("alert"); beatToday();
+// 13و) أخبار نادي: إرسال البطاقة والنص بأزرار، موافقة، تعديل بالرد، تجاهل
+rows.set("news_2030-01-15-01", JSON.stringify({ id: "2030-01-15-01", title: "خبر تجريبي", card: "https://mo.test/cards/x.jpg", post: "نص المنشور", postTitle: "عنوان", source: "claude.com", status: "pending" }));
+rows.set("news_2030-01-15-02", JSON.stringify({ id: "2030-01-15-02", title: "خبر ثاني", card: "", post: "نص", status: "pending" }));
+rows.set("out_9000000000001", JSON.stringify({ news: "2030-01-15-01" }));
+rows.set("out_9000000000002", JSON.stringify({ news: "2030-01-15-02" }));
+await worker.scheduled({}, env, {});
+assert.equal(photos.at(-1).photo, "https://mo.test/cards/x.jpg"); assert.match(photos.at(-1).caption, /خبر تجريبي/);
+const nm = sent.at(-2); assert.match(nm.text, /نص المنشور/); assert.equal(nm.reply_markup.inline_keyboard[0][0].callback_data, "nw:ok:2030-01-15-01");
+const n1 = get("news_2030-01-15-01"); assert.equal(n1.msgs.length, 2);
+const cb = (data, mid) => tgPost({ callback_query: { id: "c" + data, data, message: { message_id: mid, chat: { id: 55 }, text: "x" } } });
+await cb("nw:ok:2030-01-15-01", n1.msgs[1]); assert.equal(get("news_2030-01-15-01").status, "approved"); assert.match(marks.at(-1).reply_markup.inline_keyboard[0][0].text, /موافَق/);
+assert.equal(keys("in_").length, 0, "الموافقة ما بتصحّي mo العام");
+const n2 = get("news_2030-01-15-02"); assert.equal(n2.msgs.length, 1, "بدون بطاقة: رسالة نص وحدة");
+await cb("nw:edit:2030-01-15-02", n2.msgs[0]); assert.equal(get("news_2030-01-15-02").status, "edit_wait");
+await tgPost(msg("خلي العنوان أقصر", { message_id: 77, reply_to_message: { message_id: n2.msgs[0] } }));
+const e2 = get("news_2030-01-15-02"); assert.equal(e2.status, "edit"); assert.equal(e2.notes[0].text, "خلي العنوان أقصر"); assert.equal(keys("in_").length, 0, "التعديل ما بيروح للوارد العام");
+await cb("nw:no:2030-01-15-02", n2.msgs[0]); assert.equal(get("news_2030-01-15-02").status, "rejected");
+rows.set("news_2030-01-15-01", JSON.stringify({ ...get("news_2030-01-15-01"), status: "published" }));
+await cb("nw:no:2030-01-15-01", n1.msgs[1]); assert.equal(get("news_2030-01-15-01").status, "published", "المنشور ما بيتغيّر");
+await tgPost(msg("/news")); assert.match(sent.at(-1).text, /ما في أخبار مستنية/);
+for (const k of keys("news_")) rows.delete(k);
+
 // 14) النسخة الاحتياطية
 const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
 await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);

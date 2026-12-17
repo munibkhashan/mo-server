@@ -3,6 +3,10 @@ main = "src/index.js"
 compatibility_date = "2026-06-01"
 compatibility_flags = ["nodejs_compat"]
 
+# صور بطاقات الأخبار: public/cards/*.jpg تنخدم على نفس الدومين (/cards/...).
+[assets]
+directory = "./public"
+
 [triggers]
 crons = ["* * * * *"]
 

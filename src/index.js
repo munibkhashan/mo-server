@@ -1,14 +1,15 @@
 // خادم mo على Cloudflare Workers.
 // fetch: ويبهوك تلجرام وواجهات صغيرة. scheduled: كل دقيقة يسلّم الصادر، يشغّل تحليل ريل منتظر، ويصحّي mo إذا في وارد.
 import { bind, readAll, dump, upsert, patch, del, claim, newId, log } from "./store.js";
-import { send, tg, webhookSecret, URL_RE, classifyLink, COMMANDS } from "./telegram.js";
+import { send, sendPhoto, tg, webhookSecret, URL_RE, classifyLink, COMMANDS } from "./telegram.js";
+import { deliverNews, handleNews, newsReply, newsList } from "./news.js";
 import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
 import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText, CHOICES, choiceKeyboard, choiceRequest } from "./reel/index.js";
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-09 beats";
+const VERSION = "2026-12-17 news";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
@@ -19,6 +20,7 @@ const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
 const BEATS = [
   { sig: "morning", key: "morning", from: 8 * 60 + 30, until: 13 * 60, text: "خطة الصبح ما وصلت اليوم. مهمة «بداية اليوم» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها بالمهام المجدولة." },
   { sig: "mail", key: "beat_mail", from: 10 * 60 + 30, until: 14 * 60, text: "فرز الإيميلات ما اشتغل اليوم. مهمة «الإيميلات المهمة» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها." },
+  { sig: "news", key: "beat_news", from: 13 * 60, until: 17 * 60, text: "أخبار كلود لنادي ما وصلتك اليوم. مهمة «mo · أخبار كلود لنادي» ما خلصت أو ما قدرت تكتب بالقاعدة. شوف آخر تشغيل إلها." },
   { sig: "community", key: "beat_community", days: [4], from: 11 * 60 + 15, until: 13 * 60, text: "تذكيرات لقاء المجتمع ما انجدولت اليوم. اللقاء 3 عصراً بتوقيت دبي: https://us02web.zoom.us/j/82397989045" },
 ];
 
@@ -78,7 +80,11 @@ async function deliver(all) {
     // نحجز الرسالة قبل الإرسال حتى ما تنبعت مرتين لو تزامن طلبان.
     if (!(await claim(k))) continue;
     const v = all[k] || {};
-    try { await send(v.chatId || owner.chatId, String(v.text || "").slice(0, 4000)); sent++; }
+    try {
+      if (v.news || v.photo) await deliverNews(v, v.chatId || owner.chatId, all);
+      else await send(v.chatId || owner.chatId, String(v.text || "").slice(0, 4000));
+      sent++;
+    }
     catch (e) { console.error("flush", k, e.message); await upsert(k, v).catch(() => {}); }
   }
   return { sent, pending: keys.length - sent };
@@ -251,7 +257,10 @@ async function telegram(request) {
   if (request.method !== "POST") return json({ ok: true, hint: "telegram webhook" });
   if (!process.env.TELEGRAM_BOT_TOKEN || request.headers.get("x-telegram-bot-api-secret-token") !== webhookSecret()) return json({ ok: false }, 401);
   const body = await request.json().catch(() => ({}));
-  if (body.callback_query) return handleChoice(body.callback_query);
+  if (body.callback_query) {
+    if (String(body.callback_query.data || "").startsWith("nw:")) { try { await handleNews(body.callback_query); } catch (e) { console.error("news cb", e.message); } return OK(); }
+    return handleChoice(body.callback_query);
+  }
 
   const msg = body.message;
   if (!msg || !msg.chat) return OK();
@@ -280,6 +289,9 @@ async function telegram(request) {
     const STATUS_WORDS = /^(شو بتعمل|شو عم تعمل|وين وصلت|شو وضعك|حالتك)/;
     if (cmd === "/status" || STATUS_WORDS.test(text)) { await deliver(all); await send(chatId, statusText(all)); return OK(); }
     if (cmd === "/today") { await send(chatId, todayText(all)); return OK(); }
+    if (cmd === "/news") { await send(chatId, newsList(all)); return OK(); }
+    // رد على رسالة خبر = تعديل عليه.
+    if (msg.reply_to_message && text && (await newsReply(all, msg, text))) return OK();
     if (cmd === "/office") { await send(chatId, "مكتب mo صار تطبيق على الماك. افتحه من الـ Dock."); return OK(); }
     if (cmd === "/log") {
       const lines = Array.isArray(all.log) ? all.log.slice(-10) : [];
