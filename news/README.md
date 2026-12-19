@@ -9,7 +9,7 @@
 | سجل كل دفعة | `news/batches/batch-YYYY-MM-DD.json` |
 | حالة كل خبر | D1 `news_<id>`: pending ← approved / edit_wait ← edit / rejected ← published |
 | الأزرار والرد للتعديل | `src/news.js` |
-| المهام | «mo · أخبار كلود لنادي» يومياً، «mo · نشر نادي» كل ساعة 9 لـ 11 بالليل |
+| المهام | «mo · أخبار كلود لنادي» يومياً، «mo · نشر نادي (يومي)» الساعة 6:43 المسا |
 
 ## إنتاج بطاقة
 

@@ -51,7 +51,7 @@ export async function handleNews(cq) {
   if (act === "ok") {
     await upsert(`news_${id}`, { ...n, status: "approved", approvedAt: at });
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تمام، بنشره" });
-    await tg("editMessageReplyMarkup", { chat_id: m.chat.id, message_id: m.message_id, reply_markup: DONE("✅ موافَق · بينشر خلال ساعة") });
+    await tg("editMessageReplyMarkup", { chat_id: m.chat.id, message_id: m.message_id, reply_markup: DONE("✅ موافَق · بينشر الساعة 6:43 المسا") });
   } else if (act === "edit") {
     await upsert(`news_${id}`, { ...n, status: "edit_wait" });
     await tg("answerCallbackQuery", { callback_query_id: cq.id });
@@ -75,7 +75,7 @@ export async function newsReply(all, msg, text) {
   if (n.status === "published") { await send(msg.chat.id, "هاد الخبر انتشر خلص على نادي. عدّله من هناك مباشرة."); return true; }
   const notes = [...(n.notes || []), { text: text.slice(0, 2000), ts: Date.now() }];
   await upsert(key, { ...n, status: "edit", notes });
-  await send(msg.chat.id, "سجّلت التعديل ✍️ بعدّل البطاقة والنص وبرجعلك بنسخة جديدة خلال ساعة.", { reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } });
+  await send(msg.chat.id, "سجّلت التعديل ✍️ بعدّل البطاقة والنص المسا وبرجعلك بنسخة جديدة.", { reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } });
   return true;
 }
 
