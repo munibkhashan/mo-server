@@ -23,6 +23,8 @@ def build(a):
         sys.exit("why line too long (max 16 words)")
     if a.hl and a.hl not in a.title:
         sys.exit("highlight must appear verbatim in the title")
+    if a.hl and (" " + a.hl + " ") not in (" " + a.title + " "):
+        sys.exit("highlight must be whole words (include attached letters like ب و ل)")
     head = html.escape(a.title)
     if a.hl:
         e = html.escape(a.hl)
