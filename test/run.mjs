@@ -263,5 +263,9 @@ assert.equal(bk.chat, "55"); assert.match(bk.name, /^mo-backup-\d{4}-\d\d-\d\d\.
   // مزامنة المهام: مرة باليوم مع أول تصحية
   for (const x of keys("in_")) rows.delete(x); rows.delete("sync"); rows.set("in_x", JSON.stringify({ type: "msg", text: "احفظ خطة اليوم", ts: Date.now() })); rows.set("wake", JSON.stringify({ ts: 0 })); await tick();
   const h15 = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Gaza", hour: "2-digit", hour12: false }).format(new Date())); if (h15 >= 7) { assert.match(get("in_sync").text, /مزامنة المهام/); assert.match(get("in_sync").text, /abc = broasted/); rows.delete("in_sync"); rows.set("wake", JSON.stringify({ ts: 0 })); await tick(); assert.equal(get("in_sync"), undefined, "مرة وحدة باليوم"); }
+  // طلب من تطبيق الماك: بيتسجّل وبياخد التعليمات وبيصحّي mo فوراً حتى لو صحي قبل دقيقة
+  for (const x of keys("in_")) rows.delete(x); rows.set("wake", JSON.stringify({ ts: Date.now() - 60000 })); rows.set("in_app", JSON.stringify({ type: "msg", adopt: true, text: "عدّل المسودة: خفف الهوك", project_id: "broasted", ts: Date.now(), via: "mo-app" })); await tick();
+  { const v = get("in_app"), r = one("SELECT * FROM messages ORDER BY id DESC LIMIT 1"); assert.equal(v.adopt, undefined); assert.equal(v.chatId, get("owner").chatId); assert.match(v.how, new RegExp(`"ref": "m${r.id}"`)); assert.match(v.how, /INSERT INTO library/); assert.equal(r.text, "عدّل المسودة: خفف الهوك"); assert.equal(r.project_id, "broasted"); assert.ok(Date.now() - get("wake").ts < 5000); }
+  assert.equal(one("SELECT COUNT(*) n FROM library").n, 42, "المكتبة نزلت مرة وحدة");
 }
 console.log("كل الاختبارات نجحت ·", writes, "كتابة بالمخزن خلال الاختبار");

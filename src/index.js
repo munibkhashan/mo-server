@@ -7,11 +7,12 @@ import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
 import { reelEnabled, CHOICES, choiceRequest } from "./reel/index.js";
 import { offer, press, runShareJob, shareStuck } from "./share.js";
-import { projects, logIn, logQuick, logOut, record, howRequest, syncText } from "./inbox.js";
+import { projects, logIn, logQuick, logOut, record, howRequest, syncText, adopt } from "./inbox.js";
+import { seedLibrary } from "./seed.js";
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-22 inbox-2";
+const VERSION = "2026-12-22 library-1";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
@@ -61,6 +62,7 @@ export default {
     try { all = await readAll(); } catch (e) { console.error("cron read", e.message); return; }
     try { await deliver(all); } catch (e) { console.error("cron flush", e.message); }
     try { await dueReminders(all, event.now); } catch (e) { console.error("cron remind", e.message); }
+    try { await seedLibrary(all); } catch (e) { console.error("cron seed", e.message); }
     try { await wakeIfPending(all); } catch (e) { console.error("cron wake", e.message); }
     try { await runOneJob(all); } catch (e) { console.error("cron job", e.message); }
     try { await weeklyBackup(all, !!event.backup); } catch (e) { console.error("cron backup", e.message); }
@@ -119,8 +121,11 @@ async function dueReminders(all, at) {
 async function wakeIfPending(all) {
   const ins = Object.keys(all).filter((k) => k.startsWith("in_"));
   if (!ins.length) return "none";
+  // طلبات انكتبت من تطبيق الماك: بتاخد تعليماتها وبتصحّي mo فوراً، زي رسالة تلجرام.
+  const fresh = ins.filter((k) => all[k] && all[k].adopt);
+  for (const k of fresh) { try { await upsert(k, await adopt({ chatId: all.owner && all.owner.chatId, ...all[k] })); } catch (e) { console.error("adopt", e.message); } }
   const last = Number(all.wake && all.wake.ts) || 0;
-  if (Date.now() - last < COOLDOWN) return "cooldown";
+  if (!fresh.length && Date.now() - last < COOLDOWN) return "cooldown";
   // أول تصحية بعد 7 الصبح (عادة خطة اليوم): معها مزامنة جدول المهام، بنفس الجلسة.
   const today = gazaClock().date;
   if (gazaHour() >= 7 && !(all.sync && all.sync.date === today)) {

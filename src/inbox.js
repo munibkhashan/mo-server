@@ -56,14 +56,21 @@ export async function record(v) {
 const replyRule = (ref) => `الرد على تلجرام: مفتاح out_ بهالشكل بالضبط {"text": "...", "ref": "${ref}"}. الـ ref بيربط الرد بطلبه بتطبيق الماك، فلا تنساه بأي رسالة عن هالطلب.`;
 const projectList = (list) => list.map((p) => `${p.id} = ${p.name}`).join("، ");
 
-export const howShare = (id, action) => replyRule(`s:${id}:${action}`);
+// كل مسودة محتوى أو معرفة بتنكتب بالخزنة لازم تنزل بجدول library كمان، لأن التطبيق ما بيشوف الخزنة.
+const libraryRule = `وإذا كتبت أو عدّلت ملف محتوى بـ mo/مسودات (منشور، سكربت ريل، كاروسيل) أو ملف بـ mo/معرفة، نزّله كمان بجدول المكتبة (d1_database_query مع params):
+   INSERT INTO library (id, section, body) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, updated = unixepoch()
+   params: [مسار الملف بالخزنة زي 'mo/مسودات/سكربت ريل - العنوان.md', 'post' للمحتوى أو 'knowledge' للمعرفة, نص الملف كامل زي ما هو مع الترويسة]
+   هيك بيلاقيه منيب بشاشة «الوارد» وبينسخه. خلي عناوين الأقسام زي باقي الملفات (## النص، ## شريحة 1 · هوك، ## اللقطة 1، ## الكابشن، ## ناقصني منك).`;
+
+export const howShare = (id, action) => `${replyRule(`s:${id}:${action}`)}\n${libraryRule}`;
 export const howRequest = (id, list) => `${replyRule("m" + id)}
 وبعد ما تنفّذه، حدّث القاعدة نفسها (d1_database_query):
 1) UPDATE messages SET kind = '<النوع>', project_id = <المشروع> WHERE id = ${id}
    النوع: task أو question أو work أو note. المشروع واحد من هدول بين علامتي اقتباس، أو NULL إذا ما بيخص مشروع: ${projectList(list)}
 2) إذا انضافت مهمة بنوشن، ضيفها كمان لجدول التطبيق:
    INSERT INTO tasks (id, title, project_id, assignee, status, priority, due, source, source_ref) VALUES ('n-<رقم صفحة نوشن بدون شرطات>', '<العنوان>', <المشروع>, 'munib', 'todo', '<high أو med أو low>', <'YYYY-MM-DD' أو NULL>, 'telegram', '<رابط الصفحة>') ON CONFLICT(id) DO NOTHING
-3) إذا منيب قال إنه خلّص مهمة: UPDATE tasks SET status = 'done', done_at = unixepoch(), updated = unixepoch() WHERE id = '<المعرّف>'`;
+3) إذا منيب قال إنه خلّص مهمة: UPDATE tasks SET status = 'done', done_at = unixepoch(), updated = unixepoch() WHERE id = '<المعرّف>'
+4) ${libraryRule}`;
 
 // مرة كل يوم مع أول تصحية (خطة الصبح): جدول المهام بيلحق نوشن، لأن جيو ومنيب بيعدّلوا هناك.
 export const syncText = (list) => `مزامنة المهام (طلب من الخادم، مرة كل يوم). لا ترد عليه على تلجرام، واعمله آخر إشي بعد باقي الوارد.
@@ -75,4 +82,15 @@ export const syncText = (list) => `مزامنة المهام (طلب من الخ
 - لا تحذف ولا سطر.
 القيم: لم تبدأ = todo، جاري = doing، متوقف = blocked، منجز = done. عالية = high، متوسطة أو فاضية = med، منخفضة = low. هذا الأسبوع = 1 أو 0.
 المشروع من علاقة «المشروع» بنوشن: ${list.filter((p) => p.notion_url).map((p) => `${p.notion_url.split("/").pop()} = ${p.id}`).join("، ")}. بدون علاقة: خمّن من العنوان (المجتمع أو نادي = nadi) أو NULL.
-سجّل بالـ log سطر واحد: كم انضاف وكم تحدّث.`;
+وبعدها المكتبة: قارن ملفات mo/مسودات (اللي اسمها بيبدأ بـ منشور أو فكرة منشور أو سكربت ريل أو كاروسيل) و mo/معرفة بالخزنة مع SELECT id, updated FROM library.
+- ملف مش بالجدول: ضيفه. ملف تغيّر بالخزنة بآخر يومين وأحدث من updated: حدّثه. ${libraryRule}
+- لا تلمس عمود state، ولا تحذف ولا سطر.
+سجّل بالـ log سطر واحد: كم مهمة انضافت وكم تحدّثت، وكم ملف نزل بالمكتبة.`;
+
+// طلب انكتب من تطبيق الماك: بينسجّل زي طلب تلجرام وبياخد نفس التعليمات، عشان رده يرجع لنفس الشاشة.
+export async function adopt(v) {
+  const list = await projects(), id = await logIn(v.text, list);
+  if (v.project_id && id) await run("UPDATE messages SET project_id = ? WHERE id = ?", [v.project_id, id]);
+  const { adopt: _, ...rest } = v;
+  return { ...rest, ...(id ? { how: howRequest(id, list) } : {}) };
+}
