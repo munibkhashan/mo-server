@@ -129,7 +129,7 @@ export async function readArticle(url) {
   if (page.social && page.snippet && page.snippet.length >= 200) return { ...page, text: page.snippet, partial: /(?:…|\.\.\.)$/.test(page.snippet) };
   // الموقع مسكّر أو نصه بيتحمّل بالجافاسكربت.
   try {
-    const g = await generate([{ text: `افتح هذا الرابط واقرأ محتواه الأساسي (المقال أو المنشور فقط، بلا قوائم ولا إعلانات ولا تعليقات):\n${url}\n\nاكتب العنوان بأول سطر، ثم نص المحتوى كاملاً قدر الإمكان بلغته الأصلية وبدون رأي ولا تلخيص. إذا ما قدرت تفتح الرابط اكتب فقط: NO_ACCESS` }], { temperature: 0, tools: [{ url_context: {} }] });
+    const g = await generate([{ text: `افتح هذا الرابط واقرأ محتواه الأساسي (المقال أو المنشور فقط، بلا قوائم ولا إعلانات ولا تعليقات):\n${url}\n\nاكتب العنوان بأول سطر، ثم نص المحتوى كاملاً قدر الإمكان بلغته الأصلية وبدون رأي ولا تلخيص. إذا ما قدرت تفتح الرابط اكتب فقط: NO_ACCESS` }], { temperature: 0, tools: [{ url_context: {} }], maxModels: 2, timeout: 40000 });
     const um = g.candidate.urlContextMetadata || g.candidate.url_context_metadata || {};
     const tries = um.urlMetadata || um.url_metadata || [];
     const opened = tries.some((t) => /SUCCESS/.test(t.urlRetrievalStatus || t.url_retrieval_status || ""));

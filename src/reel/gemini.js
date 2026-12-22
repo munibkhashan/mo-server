@@ -92,14 +92,22 @@ export async function generate(parts, opts = {}) {
     ...(opts.tools ? { tools: opts.tools } : {}),
   };
   const errors = [];
-  for (const model of models()) {
+  for (const model of models().slice(0, opts.maxModels || 9)) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
-        method: 'POST',
-        headers: { 'x-goog-api-key': key(), 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const json = await res.json().catch(() => ({}));
+      let res, json;
+      try {
+        res = await fetch(`${BASE}/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: { 'x-goog-api-key': key(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(opts.timeout || 150_000),
+        });
+        json = await res.json().catch(() => ({}));
+      } catch (e) {
+        if (e.code === 'NO_GEMINI') throw e;
+        errors.push(`${model}: ما رد بالوقت`);
+        break;
+      }
       if (res.ok) {
         const c = json.candidates?.[0] || {};
         const text = (c.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
