@@ -73,7 +73,7 @@ export async function offer(msg) {
 
   const urls = linksOf(msg);
   let note = text; for (const u of urls) note = note.replace(u, " "); note = note.replace(/\s+/g, " ").trim();
-  const pasted = msg.reply_to_message && /^ما قدرت (?:أقرأ|أجيب)/.test(msg.reply_to_message.text || "");
+  const pasted = msg.reply_to_message && /^(?:ما قدرت (?:أقرأ|أجيب)|جرّبت أقرأه)/.test(msg.reply_to_message.text || "");
 
   if ((forwarded(msg) && text && (!urls.length || note.length >= 200)) || (pasted && !urls.length && text)) {
     const id = newId("s").slice(2);
@@ -162,6 +162,14 @@ export async function runShareJob(j) {
     await finishMark("⚠️ ما زبطت");
     await say(explain(e), { ...reply, reply_markup: shareKeyboard(j.share, { done: s.done || [] }) });
   }
+}
+
+// علقت مرتين: بنحكي بصراحة وبنرجّع الأزرار.
+export async function shareStuck(j) {
+  const s = await shareGet(j.share);
+  if (!s) return;
+  if (j.quiet) return sharePut(j.share, { ...s, error: "STUCK" });
+  await send(j.chatId, "جرّبت أقرأه مرتين وعلّق معي. إذا هو مقال، انسخ النص وابعته كرد (Reply) على هالرسالة، أو صوّر الشاشة وابعتلي الصورة.", { ...(s.replyTo ? { reply_parameters: { message_id: s.replyTo, allow_sending_without_reply: true } } : {}), reply_markup: shareKeyboard(j.share, { done: s.done || [] }) });
 }
 
 async function sendParts(say, text, first, last) {

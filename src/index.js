@@ -6,7 +6,7 @@ import { deliverNews, handleNews, newsReply, newsList } from "./news.js";
 import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
 import { reelEnabled, CHOICES, choiceRequest } from "./reel/index.js";
-import { offer, press, runShareJob } from "./share.js";
+import { offer, press, runShareJob, shareStuck } from "./share.js";
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
@@ -217,14 +217,25 @@ async function flush() {
 
 // ---------- قراءة المحتوى وتنفيذ الخيار (من المهمة الدورية لأن القراءة أطول من مهلة الرد) ----------
 
+const JOB_STUCK = 6 * 60 * 1000; // أطول قراءة طبيعية (سحب + مشاهدة) أقل من هيك
+
 async function runOneJob(all) {
+  // قراءة وقفت بالنص (الصفحة علّقت أو الخادم قطعها): بنعيدها مرة، وبعدها بنحكي لمنيب.
+  for (const k of Object.keys(all).filter((x) => x.startsWith("busy_"))) {
+    const j = all[k] || {};
+    if (Date.now() - (j.started || 0) < JOB_STUCK || !(await claim(k))) continue;
+    if (!j.tries || j.tries < 2) { const again = "job_" + k.slice(5); all[again] = { ...j, ts: Date.now() }; await upsert(again, all[again]); }
+    else await shareStuck(j).catch((e) => console.error("stuck", e.message));
+  }
   const keys = Object.keys(all).filter((k) => k.startsWith("job_")).sort();
   for (const k of keys) {
     if (!(await claim(k))) continue;
     const j = all[k] || {};
     if (!j.share) continue;
     if (Date.now() - (j.ts || 0) > JOB_MAX_AGE) { if (!j.quiet) await send(j.chatId, "في محتوى ضل بالدور أكثر من نص ساعة وما انقرأ. ابعته كمان مرة.").catch(() => {}); continue; }
-    await runShareJob(j);
+    const busy = "busy_" + k.slice(4);
+    await upsert(busy, { ...j, started: Date.now(), tries: (j.tries || 0) + 1 });
+    try { await runShareJob(j); } finally { await del([busy]); }
     return; // واحد لكل تشغيلة؛ الباقي بالدقيقة الجاية
   }
 }
@@ -350,7 +361,7 @@ function summarizeState(all) {
 
 function pendingCounts(all) {
   const ins = Object.keys(all).filter((k) => k.startsWith("in_")).map((k) => all[k]);
-  return { reels: ins.filter((v) => v.type === "reel").length + Object.keys(all).filter((k) => k.startsWith("job_")).length, msgs: ins.filter((v) => v.type === "msg").length };
+  return { reels: ins.filter((v) => v.type === "reel").length + Object.keys(all).filter((k) => /^(?:job|busy)_/.test(k)).length, msgs: ins.filter((v) => v.type === "msg").length };
 }
 
 function statusText(all) {

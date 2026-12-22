@@ -49,20 +49,43 @@ function ldBody(html) {
   for (const m of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) { try { visit(JSON.parse(m[1].trim())); } catch {} }
   return plain(best);
 }
+// أكبر كتلة <tag>...</tag>. مرور واحد، بدون regex ممكن يعلق على صفحة وسومها مش مسكّرة.
 function longest(html, tag) {
-  let best = "";
-  for (const m of html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "gi"))) if (m[1].length > best.length) best = m[1];
+  const low = html.toLowerCase(), open = "<" + tag, close = "</" + tag;
+  let best = "", i = low.indexOf(open);
+  while (i >= 0) {
+    const b = low.indexOf(close, i); if (b < 0) break;
+    if (b - i > best.length) best = html.slice(i, b);
+    i = low.indexOf(open, b);
+  }
   return best;
 }
+
+const CONTENT = new Set(["p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre"]);
+const BLOCK = new Set([...CONTENT, "div", "section", "article", "main", "ul", "ol", "table", "tr", "td", "th", "figure", "figcaption", "h5", "h6", "dl", "dt", "dd", "hr", "body"]);
+// يمشي على الصفحة وسم وسم مرة وحدة، ويجمع فقراتها. اللي معظمه روابط (قوائم، «اقرأ أيضاً») بينترك.
 function paragraphs(html) {
-  const out = [];
-  for (const m of html.matchAll(/<(p|h[1-4]|li|blockquote|pre)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
-    const tag = m[1].toLowerCase(), t = plain(m[2]);
-    if (!t) continue;
-    if (tag === "li" && (t.length < 25 || /^\s*<a\b[\s\S]*<\/a>\s*$/i.test(m[2]))) continue; // روابط قوائم
-    if (out[out.length - 1] === t) continue;
-    out.push(tag === "li" ? "• " + t : t);
+  const out = []; let buf = "", links = 0, inA = false, kind = "";
+  const flush = () => {
+    const t = decode(buf).replace(/[ \t\u00a0\r]+/g, " ").replace(/ *\n */g, "\n").trim();
+    const linky = links > buf.trim().length * 0.6;
+    if (t && !(linky && t.length < 200) && (kind === "li" ? t.length >= 25 : CONTENT.has(kind) || t.length >= 80) && out[out.length - 1] !== t) out.push(kind === "li" ? "• " + t : t);
+    buf = ""; links = 0;
+  };
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i), end = lt < 0 ? html.length : lt;
+    if (end > i) { const t = html.slice(i, end).replace(/\s+/g, " "); buf += t; if (inA) links += t.length; }
+    if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) { const e = html.indexOf("-->", lt); if (e < 0) break; i = e + 3; continue; }
+    const gt = html.indexOf(">", lt); if (gt < 0) break;
+    const m = /^<(\/?)([a-z][a-z0-9]*)/i.exec(html.slice(lt, lt + 24)), tag = m ? m[2].toLowerCase() : "";
+    if (tag === "a") inA = !m[1];
+    else if (tag === "br") buf += "\n";
+    else if (BLOCK.has(tag)) { flush(); kind = m[1] ? "" : tag; }
+    i = gt + 1;
   }
+  flush();
   return out.join("\n\n");
 }
 
@@ -79,14 +102,14 @@ export function parseArticle(html, url = "") {
   const snippet = plain(meta["og:description"] || meta.description || "");
   const info = { title: title.trim(), owner: meta["og:site_name"] || meta.author || null, postedAt: meta["article:published_time"] || null, snippet };
   // بمواقع السوشيال نص الصفحة غالباً شاشة تسجيل دخول، فبنثق بس ببيانات المنشور نفسها.
-  if (social) return { ...info, text: ld.length >= 80 ? ld : "" };
+  if (social) return { ...info, title: "", social: true, text: ld.length >= 80 ? ld : "" };
   if (para.length >= 400 && para.length >= ld.length * 0.7) return { ...info, text: para };
   return { ...info, text: ld.length >= 300 ? ld : para.length >= 400 ? para : "" };
 }
 
 export async function fetchPage(url) {
   let r;
-  try { r = await fetch(url, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; MoReader/1.0)", Accept: "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "ar,en;q=0.8" } }); }
+  try { r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(25000), headers: { "User-Agent": "Mozilla/5.0 (compatible; MoReader/1.0)", Accept: "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "ar,en;q=0.8" } }); }
   catch (e) { return { blocked: e.message }; }
   const type = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (!r.ok) return { blocked: `الموقع رد ${r.status}` };
@@ -103,6 +126,7 @@ export async function fetchPage(url) {
 export async function readArticle(url) {
   const page = await fetchPage(url);
   if (page.file || page.text) return page;
+  if (page.social && page.snippet && page.snippet.length >= 200) return { ...page, text: page.snippet, partial: /(?:…|\.\.\.)$/.test(page.snippet) };
   // الموقع مسكّر أو نصه بيتحمّل بالجافاسكربت.
   try {
     const g = await generate([{ text: `افتح هذا الرابط واقرأ محتواه الأساسي (المقال أو المنشور فقط، بلا قوائم ولا إعلانات ولا تعليقات):\n${url}\n\nاكتب العنوان بأول سطر، ثم نص المحتوى كاملاً قدر الإمكان بلغته الأصلية وبدون رأي ولا تلخيص. إذا ما قدرت تفتح الرابط اكتب فقط: NO_ACCESS` }], { temperature: 0, tools: [{ url_context: {} }] });
@@ -111,6 +135,6 @@ export async function readArticle(url) {
     const opened = tries.some((t) => /SUCCESS/.test(t.urlRetrievalStatus || t.url_retrieval_status || ""));
     if (opened && !/NO_ACCESS/.test(g.text) && g.text.length >= 200) return { ...page, blocked: undefined, text: g.text, viaModel: true };
   } catch (e) { console.error("url_context", e.message); }
-  if (page.snippet && page.snippet.length >= 80) return { ...page, text: page.snippet, partial: true };
+  if (page.snippet && page.snippet.length >= 80) return { ...page, text: page.snippet, partial: !page.social || /(?:…|\.\.\.)$/.test(page.snippet) };
   throw fail("PAGE_BLOCKED", page.blocked || "الموقع ما بيعطي نص الصفحة");
 }

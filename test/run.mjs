@@ -133,6 +133,14 @@ await tgPost(msg("نص محوّل من محادثة ثانية", { forward_origi
 // 10هـ) طلب جواه رابط بيروح لـ mo دغري، ورابط معه كلام إله زر «طلب»
 await tgPost(msg("ضيف مهمة: أراجع https://news.example/a")); assert.equal(keys("in_").length, 1); rows.delete(keys("in_")[0]);
 await tgPost(msg("شو رأيك بهاد العرض؟ https://news.example/a")); assert.ok(labels(sent.at(-1)).includes("💬 هاد طلب، نفّذ اللي كتبته")); await click(sent.at(-1), "ask"); assert.equal(get(keys("in_")[0]).text, "شو رأيك بهاد العرض؟ https://news.example/a"); assert.equal(sent.at(-1).text, "وصل، mo شغّال عليها.");
+// 10و-٢) قراءة علقت: بتنعاد مرة، وبعدها رسالة صريحة
+await tgPost(msg("https://news.example/a")); await click(sent.at(-1), "copy"); let jk = keys("job_")[0], jv = get(jk); rows.delete(jk);
+rows.set("busy_x", JSON.stringify({ ...jv, started: Date.now() - 60 * 1000, tries: 1 })); s8 = sent.length; await tick(); assert.equal(sent.length, s8, "لسا شغّالة: ما بنلمسها");
+rows.set("busy_x", JSON.stringify({ ...jv, started: Date.now() - 7 * 60 * 1000, tries: 1 })); await tick(); assert.match(sent.at(-1).text, /عنوان المقال/); assert.equal(keys("busy_").length, 0);
+rows.set("busy_x", JSON.stringify({ ...jv, started: Date.now() - 7 * 60 * 1000, tries: 2 })); await tick(); assert.match(sent.at(-1).text, /جرّبت أقرأه مرتين/); assert.equal(keys("busy_").length + keys("job_").length, 0);
+// 10و-٣) صفحة وسومها مش مسكّرة: بتخلص بسرعة، ونص بقلب div بينقرأ
+{ const { parseArticle } = await import("../src/reel/article.js"); let t = performance.now(); parseArticle("<body>" + "<p>كلام <li>بند ".repeat(60000) + "</body>", "https://a.b"); t = performance.now() - t; assert.ok(t < 1500, "بطيء: " + t);
+  const d = parseArticle(`<body><div class="menu"><a href="/1">خبر أول طويل من القائمة الجانبية للموقع هون</a> <a href="/2">خبر ثاني طويل من القائمة الجانبية للموقع هون</a></div><div id="art">${"جملة من المقال الحقيقي. ".repeat(12)}<br><br>${"فقرة ثانية من المقال. ".repeat(12)}</div></body>`, "https://a.b"); assert.match(d.text, /^جملة من المقال/); assert.match(d.text, /فقرة ثانية/); assert.ok(!/القائمة الجانبية/.test(d.text)); }
 // 10و) غريب بيضغط: ما بيصير إشي
 s8 = keys("job_").length; await tgPost(msg("https://news.example/a")); await tgPost({ callback_query: { id: "c", data: btn(sent.at(-1), "copy"), message: { message_id: 9, chat: { id: 99 } } } }); assert.equal(keys("job_").length, s8);
 const { platform } = await import("../src/reel/capture.js"); for (const [u, p] of [["https://about.fb.com/news/x", "web"], ["https://m.facebook.com/story.php?id=1", "facebook"], ["https://ar-ar.facebook.com/x/posts/1", "facebook"], ["https://vm.tiktok.com/Z1/", "tiktok"], ["https://www.youtube.com/watch?app=desktop&v=abc", "youtube"], ["https://www.youtube.com/@munib", "web"], ["https://www.instagram.com/munib/", "web"], ["https://mobile.twitter.com/a/status/1", "x"]]) assert.equal(platform(u), p, u);
