@@ -70,7 +70,7 @@ export const syncText = (list) => `مزامنة المهام (طلب من الخ
 اقرأ من قاعدة «المهام» بنوشن (collection://25285d68-6eb6-41ac-9d3f-808e8883dbc7) كل المهام غير المنجزة، واللي انجزت بآخر 7 أيام. وقارنها بجدول tasks بقاعدة D1. المعرّف: id = 'n-' + رقم صفحة نوشن بدون شرطات.
 - مش موجودة بالجدول وغير منجزة: INSERT INTO tasks (id, title, project_id, assignee, status, priority, due, this_week, source, source_ref) VALUES (...) ON CONFLICT(id) DO NOTHING. assignee = 'munib' و source = 'notion' و source_ref = رابط الصفحة.
 - منجزة بنوشن ومفتوحة بالجدول: UPDATE tasks SET status = 'done', done_at = unixepoch(), updated = unixepoch() WHERE id = ...
-- تغيّر عنوانها أو موعدها أو حالتها أو أولويتها بنوشن: حدّثها، ولا تلمس assignee.
+- تغيّر عنوانها أو موعدها أو حالتها أو أولويتها بنوشن: حدّثها مع updated = unixepoch()، بس إذا آخر تعديل على صفحتها بنوشن أحدث من COALESCE(updated, created) بالجدول (ثواني unix). إذا الجدول أحدث فمنيب عدّلها من تطبيق الماك، فاتركها زي ما هي. ولا تلمس assignee.
 - done بالجدول ولسا مفتوحة بنوشن: اتركها done.
 - لا تحذف ولا سطر.
 القيم: لم تبدأ = todo، جاري = doing، متوقف = blocked، منجز = done. عالية = high، متوسطة أو فاضية = med، منخفضة = low. هذا الأسبوع = 1 أو 0.
