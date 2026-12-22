@@ -135,6 +135,7 @@ await tgPost(msg("ضيف مهمة: أراجع https://news.example/a")); assert.
 await tgPost(msg("شو رأيك بهاد العرض؟ https://news.example/a")); assert.ok(labels(sent.at(-1)).includes("💬 هاد طلب، نفّذ اللي كتبته")); await click(sent.at(-1), "ask"); assert.equal(get(keys("in_")[0]).text, "شو رأيك بهاد العرض؟ https://news.example/a"); assert.equal(sent.at(-1).text, "وصل، mo شغّال عليها.");
 // 10و) غريب بيضغط: ما بيصير إشي
 s8 = keys("job_").length; await tgPost(msg("https://news.example/a")); await tgPost({ callback_query: { id: "c", data: btn(sent.at(-1), "copy"), message: { message_id: 9, chat: { id: 99 } } } }); assert.equal(keys("job_").length, s8);
+const { platform } = await import("../src/reel/capture.js"); for (const [u, p] of [["https://about.fb.com/news/x", "web"], ["https://m.facebook.com/story.php?id=1", "facebook"], ["https://ar-ar.facebook.com/x/posts/1", "facebook"], ["https://vm.tiktok.com/Z1/", "tiktok"], ["https://www.youtube.com/watch?app=desktop&v=abc", "youtube"], ["https://www.youtube.com/@munib", "web"], ["https://www.instagram.com/munib/", "web"], ["https://mobile.twitter.com/a/status/1", "x"]]) assert.equal(platform(u), p, u);
 gem = null;
 // 11) /status و /today
 rows.set("state", JSON.stringify({ now: "", next: "أ", today: [{ title: "أ", done: false }, { title: "ب", done: true }], asks: [], updated: "07:50" }));

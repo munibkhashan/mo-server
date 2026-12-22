@@ -17,7 +17,8 @@ export function platform(url) {
   if (is("instagram.com")) return IG_POST.test(url) ? "instagram" : "web";
   if (is("youtube.com", "youtu.be") && youtubeId(url)) return "youtube";
   if (is("tiktok.com")) return "tiktok";
-  if (is("facebook.com", "fb.watch", "fb.com")) return "facebook";
+  // about.fb.com و developers.facebook.com مواقع عادية، مش منشورات.
+  if (/^(?:[a-z]{2}-[a-z]{2}\.)?facebook\.com$|^fb\.(?:watch|com)$/.test(h)) return "facebook";
   if (is("x.com", "twitter.com") && /\/status\/\d+/.test(url)) return "x";
   if (is("linkedin.com", "lnkd.in")) return "linkedin";
   return "web";
