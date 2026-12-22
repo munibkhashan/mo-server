@@ -4,10 +4,15 @@ globalThis.FixedLengthStream = class { constructor() { const t = new TransformSt
 
 const rows = new Map();
 let writes = 0;
+const shares = new Map();
 const DB = {
   prepare(sql) {
     const st = { sql, args: [], bind(...a) { st.args = a; return st; },
-      async all() { return { results: [...rows].map(([key, value]) => ({ key, value })) }; },
+      async all() {
+        if (sql.includes("FROM shares WHERE id = ?")) return { results: shares.has(st.args[0]) ? [{ id: st.args[0], value: shares.get(st.args[0]) }] : [] };
+        if (sql.includes("FROM shares WHERE id > ?")) return { results: [...shares].filter(([k]) => k > st.args[0] && k < st.args[1]).sort().map(([id, value]) => ({ id, value })) };
+        assert.ok(!sql.includes("shares"), sql);
+        return { results: [...rows].map(([key, value]) => ({ key, value })) }; },
       async run() { return exec(st); } };
     return st;
   },
@@ -15,13 +20,16 @@ const DB = {
 };
 function exec(st) {
   writes++;
+  if (st.sql.startsWith("DELETE FROM shares")) return { meta: { changes: 0 } };
+  if (st.sql.startsWith("INSERT INTO shares")) { if (st.sql.includes("DO NOTHING") && shares.has(st.args[0])) return { meta: { changes: 0 } }; shares.set(st.args[0], st.args[1]); return { meta: { changes: 1 } }; }
   if (st.sql.startsWith("DELETE")) { const had = rows.delete(st.args[0]); return { meta: { changes: had ? 1 : 0 } }; }
   rows.set(st.args[0], st.args[1]); return { meta: { changes: 1 } };
 }
 const get = (k) => (rows.has(k) ? JSON.parse(rows.get(k)) : undefined);
 const keys = (p) => [...rows.keys()].filter((k) => k.startsWith(p));
 
-const sent = [], calls = [], docs = [], photos = [], marks = [];
+const sent = [], calls = [], docs = [], photos = [], marks = [], txts = [], prompts = [];
+let gem = null, pages = {}, apify = {};
 let hookInfo = { url: "https://mo.29nt2vnpm4.workers.dev/api/telegram", pending_update_count: 0 };
 globalThis.fetch = async (url, init = {}) => {
   url = String(url); calls.push(url.replace(/bot[^/]+/, "botX").split("?")[0]);
@@ -30,16 +38,22 @@ globalThis.fetch = async (url, init = {}) => {
     if (url.endsWith("/sendMessage")) { sent.push(JSON.parse(init.body)); return J({ ok: true, result: { message_id: 1000 + sent.length } }); }
     if (url.endsWith("/sendPhoto")) { const b = JSON.parse(init.body); photos.push(b); return J({ ok: true, result: { message_id: 5000 + photos.length } }); }
     if (url.endsWith("/editMessageReplyMarkup")) { marks.push(JSON.parse(init.body)); return J({ ok: true }); }
+    if (url.endsWith("/getFile")) return J({ ok: true, result: { file_path: "f/" + JSON.parse(init.body).file_id } });
+    if (url.includes("/file/bot")) return new Response(new Uint8Array(2048), { headers: { "content-length": "2048" } });
+    if (url.endsWith("/sendDocument") && init.body.get("document").name === "content.txt") { txts.push({ text: await init.body.get("document").text(), kb: init.body.get("reply_markup") }); return J({ ok: true }); }
     if (url.endsWith("/sendDocument")) { const f = init.body; docs.push({ chat: f.get("chat_id"), cap: f.get("caption"), json: JSON.parse(await f.get("document").text()), name: f.get("document").name }); return J({ ok: true }); }
     if (url.endsWith("/getWebhookInfo")) return J({ ok: true, result: hookInfo });
     return J({ ok: true });
   }
   if (url.includes("/routines/")) return J({ ok: true });
   if (url.includes("api.anthropic.com/v1/messages")) return J({ content: [{ type: "text", text: "وصل، mo شغّال عليها." }] });
+  for (const a of Object.keys(apify)) if (url.includes(a)) { calls.at(-1); apify[a].input = JSON.parse(init.body); return J(apify[a].items); }
+  if (pages[url]) return pages[url]();
   if (url.includes("api.apify.com")) return J([{ videoUrl: "https://cdn.example/v.mp4", url: "https://www.instagram.com/reel/abc/", ownerUsername: "someone", caption: "كابشن", likesCount: 10 }]);
   if (url.includes("cdn.example")) return new Response(new Uint8Array(2048), { headers: { "content-length": "2048", "content-type": "video/mp4" } });
   if (url.includes("/upload/v1beta/files")) return J({}, 200, { "x-goog-upload-url": "https://upload.example/u1" });
   if (url.includes("upload.example")) { const n = (await new Response(init.body).arrayBuffer()).byteLength; assert.equal(n, 2048, "video streamed whole"); return J({ file: { state: "ACTIVE", uri: "files/1", name: "files/1", mimeType: "video/mp4" } }); }
+  if (url.includes(":generateContent")) { prompts.push(JSON.parse(init.body)); if (gem) { const r = gem(prompts.at(-1)); if (r) return J(r); } }
   if (url.includes(":generateContent")) return J({ candidates: [{ content: { parts: [{ text: "الخلاصة\nريل عن التسويق." }] } }] });
   if (init.method === "DELETE") return J({});
   throw new Error("unexpected fetch " + url);
@@ -69,13 +83,59 @@ await worker.scheduled({}, env, {}); assert.equal(calls.filter((u) => u.includes
 rows.set("wake", JSON.stringify({ ts: Date.now() - 11 * 60 * 1000 })); await worker.scheduled({}, env, {}); assert.equal(calls.filter((u) => u.includes("/routines/")).length, fires + 1);
 // 7) صادر من mo: المهمة الدورية بتسلّمه وبتحذفه
 rows.delete(keys("in_")[0]); rows.set("out_1", JSON.stringify({ text: "خطة اليوم" })); await worker.scheduled({}, env, {}); assert.equal(sent.at(-1).text, "خطة اليوم"); assert.equal(keys("out_").length, 0);
-// 8) رابط ريل: ينحط بالدور، والتحليل يشتغل بالمهمة الدورية مع أزرار
-await tgPost(msg("شوف https://www.instagram.com/reel/abc123/?igsh=x")); assert.equal(keys("job_").length, 1); assert.match(sent.at(-1).text, /وصل الريل/);
-await worker.scheduled({}, env, {}); assert.equal(keys("job_").length, 0); assert.match(sent.at(-1).text, /الخلاصة/); assert.ok(sent.at(-1).reply_markup.inline_keyboard.length === 3); assert.match(sent.at(-1).text, /الرابط: https:\/\/www\.instagram\.com\/reel\/abc123\//);
-// 9) ضغطة زر: طلب بالوارد فيه التحليل
-await tgPost({ callback_query: { id: "c1", data: "reel:post", message: { message_id: 9, chat: { id: 55 }, text: sent.at(-1).text } } }); assert.equal(keys("in_").length, 1); assert.match(get(keys("in_")[0]).text, /فكرة منشور/);
-// 10) تيك توك: يروح لـ mo الكامل كوارد
-await tgPost(msg("https://www.tiktok.com/@a/video/1")); assert.equal(keys("in_").filter((k) => get(k).type === "reel").length, 1);
+// 8) رابط ريل: بنسأل أول، وما بينقرأ إشي قبل الضغطة
+let s8; const say = (t) => ({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: t }] } }] });
+const labels = (m) => m.reply_markup.inline_keyboard.flat().map((b) => b.text);
+const btn = (m, act) => m.reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith(`sh:${act}:`)).callback_data;
+const click = (m, act) => tgPost({ callback_query: { id: "c", data: btn(m, act), message: { message_id: 9, chat: { id: 55 } } } });
+const tick = () => worker.scheduled({}, env, {});
+const VIDEO = "===الكلام===\nأول جملة بالريل.\nثاني جملة.\n\n===النص على الشاشة===\nعنوان كبير\n\n===المشهد===\n[0:00] حديث للكاميرا.";
+gem = (p) => { const t = p.contents[0].parts.at(-1).text; return /شاهد هذا الفيديو/.test(t) ? say(VIDEO) : /استخرج المعلومات/.test(t) ? say("الزبدة\nمعلومة.") : /حلّل هذا المحتوى/.test(t) ? say("الخلاصة\nريل عن التسويق.") : /صورة|صور بالترتيب/.test(t) ? say("===النص===\nنص الصورة\n===المشهد===\nأزرق") : null; };
+const q0 = calls.length; await tgPost(msg("https://www.instagram.com/reel/abc123/?igsh=x"));
+const m8 = sent.at(-1); assert.match(m8.text, /إنستغرام.*شو بدك/); assert.deepEqual(labels(m8), ["📋 انسخ المحتوى كما هو", "♻️ اعملو بنفس الفكرة", "🔎 استخرج منو المعلومات", "🧠 فكرة بتعلم منها mo", "📊 تحليل كامل", "🗑️ تجاهل"]);
+assert.equal(keys("job_").length, 0); assert.ok(!calls.slice(q0).some((u) => /apify|generateContent/.test(u)), "ما في قراءة قبل الاختيار");
+assert.ok(m8.reply_markup.inline_keyboard.flat().every((b) => Buffer.byteLength(b.callback_data) <= 64));
+await click(m8, "copy"); assert.equal(keys("job_").length, 1); await tick(); assert.equal(keys("job_").length, 0);
+let r8 = sent.at(-1); assert.match(r8.text, /أول جملة بالريل\.\nثاني جملة\./); assert.match(r8.text, /عنوان كبير/); assert.match(r8.text, /الكابشن\nكابشن/); assert.ok(!/حديث للكاميرا/.test(r8.text), "الوصف مش من ضمن النسخ"); assert.ok(!labels(r8).includes("📋 انسخ المحتوى كما هو"));
+// 8ب) خيار ثاني على نفس الريل: بدون سحب ثاني
+let q1 = calls.length; await click(r8, "info"); await tick(); assert.match(sent.at(-1).text, /الزبدة/); assert.ok(!calls.slice(q1).some((u) => u.includes("apify")), "المحتوى محفوظ");
+// 9) بنفس الفكرة / يتعلم: بيروح لـ mo والمحتوى مسيّج
+await click(sent.at(-1), "same"); await tick(); const i9 = get(keys("in_")[0]); assert.match(i9.text, /^منيب اختار لهذا الريل: «اعملو بنفس الفكرة»/); assert.match(i9.text, /سكربت ريل/); assert.match(i9.text, /<<<المحتوى[\s\S]*أول جملة بالريل[\s\S]*المحتوى>>>$/); assert.match(sent.at(-1).text, /mo بيكتبه بصوتك/); rows.delete(keys("in_")[0]);
+await click(sent.at(-1), "learn"); await tick(); assert.match(get(keys("in_")[0]).text, /^منيب اختار لهذا الريل: «معلومة يتعلمها mo»[\s\S]*mo\/معرفة/); rows.delete(keys("in_")[0]);
+await click(sent.at(-1), "full"); await tick(); assert.match(sent.at(-1).text, /الخلاصة/); assert.ok(labels(sent.at(-1)).includes("فكرة منشور"));
+await tgPost({ callback_query: { id: "c1", data: "reel:post", message: { message_id: 9, chat: { id: 55 }, text: sent.at(-1).text } } }); assert.match(get(keys("in_")[0]).text, /فكرة منشور/); rows.delete(keys("in_")[0]);
+// 10) فيسبوك وتيك توك
+apify["facebook-posts-scraper"] = { items: [{ postUrl: "https://facebook.com/p/1", authorName: "صفحة", text: "نص منشور فيسبوك", reactions: 5, media: [] }] };
+await tgPost(msg("https://www.facebook.com/share/p/1abc/")); assert.match(sent.at(-1).text, /فيسبوك/); await click(sent.at(-1), "copy"); await tick(); assert.match(sent.at(-1).text, /^نص منشور فيسبوك/); assert.equal(apify["facebook-posts-scraper"].input.startUrls[0].url, "https://www.facebook.com/share/p/1abc/");
+apify["facebook-posts-scraper"].items = [{ postUrl: "https://facebook.com/r/1", text: "كابشن فيس", media: [{ kind: "video", hdUrl: "https://cdn.example/hd.mp4", sdUrl: "https://cdn.example/sd.mp4", thumbnailUrl: "https://cdn.example/t.jpg" }] }];
+q1 = calls.length; await tgPost(msg("https://fb.watch/xyz")); await click(sent.at(-1), "copy"); await tick(); assert.match(sent.at(-1).text, /أول جملة/); assert.ok(calls.slice(q1).includes("https://cdn.example/hd.mp4"));
+apify["tiktok-video-scraper"] = { items: [{ text: "تيك", authorMeta: { name: "a" }, webVideoUrl: "https://www.tiktok.com/@a/video/1", videoMeta: { duration: 9, downloadAddr: "https://cdn.example/tt.mp4" }, mediaUrls: [] }] };
+await tgPost(msg("https://www.tiktok.com/@a/video/1")); await click(sent.at(-1), "copy"); await tick(); assert.match(sent.at(-1).text, /أول جملة/);
+// 10ب) مقال: النص حرفي من الصفحة، والطويل بملف
+const P = "هاي فقرة من المقال فيها كلام كافي حتى تنحسب &quot;نص&quot; حقيقي.";
+const html = (n) => `<html><head><title>x</title><meta property="og:title" content="عنوان المقال"><script>var a="<p>لا</p>"</script></head><body><nav><li><a href="/">رابط قائمة طويل كفاية حتى ينشاف</a></li></nav><article><h2>عنوان فرعي</h2>${Array.from({ length: n }, (_, i) => `<p>${i} ${P}</p>`).join("")}</article><footer><p>حقوق النشر محفوظة</p></footer></body></html>`;
+pages["https://news.example/a"] = () => new Response(html(12), { headers: { "content-type": "text/html; charset=utf-8" } });
+await tgPost(msg("https://news.example/a")); assert.match(sent.at(-1).text, /news\.example/); await click(sent.at(-1), "copy"); await tick();
+assert.match(sent.at(-1).text, /^عنوان المقال\n\nعنوان فرعي\n\n0 هاي فقرة/); assert.match(sent.at(-1).text, /"نص" حقيقي/); assert.ok(!/حقوق النشر|رابط قائمة|لا</.test(sent.at(-1).text));
+pages["https://news.example/long"] = () => new Response(html(300), { headers: { "content-type": "text/html" } });
+await tgPost(msg("https://news.example/long")); await click(sent.at(-1), "copy"); await tick(); assert.equal(txts.length, 1); assert.match(txts[0].text, /299 هاي فقرة/); assert.match(txts[0].kb, /sh:info/);
+// 10ج) موقع مسكّر: Gemini بيفتحه، وإذا ما قدر بنحكي بصراحة والأزرار بتضل
+pages["https://blocked.example/a"] = () => new Response("no", { status: 403 });
+const g0 = gem; gem = (p) => (p.tools ? { candidates: [{ content: { parts: [{ text: "عنوان\n" + "نص المقال من Google ".repeat(20) }] }, urlContextMetadata: { urlMetadata: [{ urlRetrievalStatus: "URL_RETRIEVAL_STATUS_SUCCESS" }] } }] } : g0(p));
+await tgPost(msg("https://blocked.example/a")); await click(sent.at(-1), "copy"); await tick(); assert.match(sent.at(-1).text, /عن طريق Google/);
+gem = (p) => (p.tools ? { candidates: [{ content: { parts: [{ text: "نص مخترع ".repeat(60) }] }, urlContextMetadata: { urlMetadata: [{ urlRetrievalStatus: "URL_RETRIEVAL_STATUS_ERROR" }] } }] } : g0(p));
+await tgPost(msg("https://blocked.example/a")); await click(sent.at(-1), "info"); await tick(); assert.match(sent.at(-1).text, /^ما قدرت أقرأ الصفحة/); assert.ok(labels(sent.at(-1)).length === 6);
+await tgPost(msg("نص ملصوق من المنشور", { reply_to_message: { message_id: 1, text: sent.at(-1).text } })); assert.match(sent.at(-1).text, /وصل النص/); await click(sent.at(-1), "copy"); await tick(); assert.equal(sent.at(-1).text, "نص ملصوق من المنشور"); gem = g0;
+// 10د) صورة، ألبوم (سؤال واحد)، ورسالة محوّلة
+await tgPost({ message: { message_id: 20, chat: { id: 55 }, photo: [{ file_id: "small" }, { file_id: "big", file_size: 9 }] } }); assert.match(sent.at(-1).text, /وصلت الصورة/); await click(sent.at(-1), "copy"); await tick(); assert.match(sent.at(-1).text, /نص الصورة/); assert.ok(calls.some((u) => u.endsWith("/f/big")));
+s8 = sent.length; for (const i of [30, 31, 32]) await tgPost({ message: { message_id: i, media_group_id: "777", chat: { id: 55 }, photo: [{ file_id: "p" + i }] } }); assert.equal(sent.length, s8 + 1); await click(sent.at(-1), "copy"); await tick(); assert.ok(["p30", "p31", "p32"].every((x) => calls.some((u) => u.endsWith("/f/" + x)))); assert.match(sent.at(-1).text, /الشرائح/);
+await tgPost(msg("نص محوّل من محادثة ثانية", { forward_origin: { type: "user" } })); assert.match(sent.at(-1).text, /وصل النص/);
+// 10هـ) طلب جواه رابط بيروح لـ mo دغري، ورابط معه كلام إله زر «طلب»
+await tgPost(msg("ضيف مهمة: أراجع https://news.example/a")); assert.equal(keys("in_").length, 1); rows.delete(keys("in_")[0]);
+await tgPost(msg("شو رأيك بهاد العرض؟ https://news.example/a")); assert.ok(labels(sent.at(-1)).includes("💬 هاد طلب، نفّذ اللي كتبته")); await click(sent.at(-1), "ask"); assert.equal(get(keys("in_")[0]).text, "شو رأيك بهاد العرض؟ https://news.example/a"); assert.equal(sent.at(-1).text, "وصل، mo شغّال عليها.");
+// 10و) غريب بيضغط: ما بيصير إشي
+s8 = keys("job_").length; await tgPost(msg("https://news.example/a")); await tgPost({ callback_query: { id: "c", data: btn(sent.at(-1), "copy"), message: { message_id: 9, chat: { id: 99 } } } }); assert.equal(keys("job_").length, s8);
+gem = null;
 // 11) /status و /today
 rows.set("state", JSON.stringify({ now: "", next: "أ", today: [{ title: "أ", done: false }, { title: "ب", done: true }], asks: [], updated: "07:50" }));
 await tgPost(msg("/status")); assert.match(sent.at(-1).text, /1 من 2 مهام/); await tgPost(msg("/today")); assert.match(sent.at(-1).text, /⬜ أ/);

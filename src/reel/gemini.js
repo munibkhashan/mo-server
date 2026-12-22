@@ -3,7 +3,8 @@
 // لأن أسماء النماذج المجانية بتتغير؛ عدّل GEMINI_MODELS من إعدادات المشروع.
 
 const BASE = 'https://generativelanguage.googleapis.com';
-const DEFAULT_MODELS = 'gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview';
+// الأخير اسم عام بيأشر دايماً لأحدث نموذج، حتى ما نوقف لما Google تسكّر اسم قديم.
+const DEFAULT_MODELS = 'gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3-flash-preview,gemini-flash-latest';
 
 function key() {
   const k = process.env.GEMINI_API_KEY;
@@ -81,15 +82,15 @@ export async function deleteFile(name) {
 }
 
 // fileRef: { uri, mimeType } لملف مرفوع، أو { uri } لرابط يوتيوب عام.
-export async function watch(fileRef, prompt) {
-  const fileData = { file_uri: fileRef.uri };
-  if (fileRef.mimeType) fileData.mime_type = fileRef.mimeType;
+export const filePart = (ref) => ({ file_data: { file_uri: ref.uri, ...(ref.mimeType ? { mime_type: ref.mimeType } : {}) } });
 
+// parts: أجزاء الطلب. opts: temperature، lowRes للفيديو الطويل، tools (مثل url_context).
+export async function generate(parts, opts = {}) {
   const body = {
-    contents: [{ parts: [{ file_data: fileData }, { text: prompt }] }],
-    generationConfig: { temperature: 0.4 },
+    contents: [{ parts }],
+    generationConfig: { temperature: opts.temperature ?? 0.4, ...(opts.lowRes ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) },
+    ...(opts.tools ? { tools: opts.tools } : {}),
   };
-
   const errors = [];
   for (const model of models()) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -100,12 +101,10 @@ export async function watch(fileRef, prompt) {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        const text = (json.candidates?.[0]?.content?.parts || [])
-          .map((p) => p.text || '')
-          .join('')
-          .trim();
-        if (text) return { text, model };
-        errors.push(`${model}: رد فاضي (${json.candidates?.[0]?.finishReason || json.promptFeedback?.blockReason || 'بدون سبب'})`);
+        const c = json.candidates?.[0] || {};
+        const text = (c.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
+        if (text) return { text, model, candidate: c, cut: c.finishReason === 'MAX_TOKENS' };
+        errors.push(`${model}: رد فاضي (${c.finishReason || json.promptFeedback?.blockReason || 'بدون سبب'})`);
         break;
       }
       // ضغط مؤقت عند Google: نستنى شوي ونجرب نفس النموذج مرة ثانية.
@@ -114,8 +113,7 @@ export async function watch(fileRef, prompt) {
       break;
     }
   }
-  const lastError = errors.join(' | ').slice(0, 600);
-  const err = new Error(`Gemini فشل: ${lastError}`);
+  const err = new Error(`Gemini فشل: ${errors.join(' | ').slice(0, 600)}`);
   err.code = 'GEMINI_FAILED';
   throw err;
 }

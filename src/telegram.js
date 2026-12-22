@@ -40,11 +40,3 @@ export const COMMANDS = [
 ];
 
 export const URL_RE = /https?:\/\/[^\s<>"']+/gi;
-
-export function classifyLink(url) {
-  if (/instagram\.com\/(?:[\w.]+\/)?(?:share\/)?(?:reels?|p|tv)\//i.test(url)) return "instagram";
-  if (/tiktok\.com\//i.test(url)) return "tiktok";
-  if (/(?:youtube\.com\/(?:shorts\/|watch\?v=)|youtu\.be\/)/i.test(url)) return "youtube";
-  if (/facebook\.com\/(?:reel|watch|share\/[rv])|fb\.watch\//i.test(url)) return "facebook";
-  return "link";
-}

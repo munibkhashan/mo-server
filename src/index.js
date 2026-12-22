@@ -1,19 +1,21 @@
 // خادم mo على Cloudflare Workers.
 // fetch: ويبهوك تلجرام وواجهات صغيرة. scheduled: كل دقيقة يسلّم الصادر، يشغّل تحليل ريل منتظر، ويصحّي mo إذا في وارد.
-import { bind, readAll, dump, upsert, patch, del, claim, newId, log } from "./store.js";
-import { send, sendPhoto, tg, webhookSecret, URL_RE, classifyLink, COMMANDS } from "./telegram.js";
+import { bind, readAll, dump, upsert, patch, del, claim, newId, log, shareClean } from "./store.js";
+import { send, sendPhoto, tg, webhookSecret, COMMANDS } from "./telegram.js";
 import { deliverNews, handleNews, newsReply, newsList } from "./news.js";
 import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
-import { reelEnabled, jobFromUrl, jobFromMessage, analyzeJob, explain, splitText, CHOICES, choiceKeyboard, choiceRequest } from "./reel/index.js";
+import { reelEnabled, CHOICES, choiceRequest } from "./reel/index.js";
+import { offer, press, runShareJob } from "./share.js";
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-17 news";
+const VERSION = "2026-12-22 share";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
 const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
+const SHARE_KEEP = 14 * 24 * 60 * 60 * 1000; // المحتوى المقروء بنحتفظ فيه أسبوعين
 const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
 // نبض المهام: كل مهمة مجدولة بتكتب علامة {date: "YYYY-MM-DD"} لما تخلص. إذا وصل الوقت (بتوقيت غزة) والعلامة مش لليوم، الحارس بينبّه.
 // days: أيام الأسبوع (0 = الأحد)؛ بدونها يعني كل يوم. مهمة جديدة = سطر جديد هون + كتابة العلامة بتعليماتها.
@@ -156,6 +158,7 @@ async function weeklyBackup(all, force = false) {
 // ---------- الحارس ----------
 
 async function watchdog(all, host, at) {
+  await shareClean(Date.now() - SHARE_KEEP).catch((e) => console.error("share clean", e.message));
   const now = at || Date.now(); // at للاختبارات فقط
   const problems = [];
 
@@ -212,43 +215,18 @@ async function flush() {
   return json({ ok: true, ...d, wake });
 }
 
-// ---------- تحليل الريلز (يشتغل من المهمة الدورية لأن التحليل أطول من مهلة الرد) ----------
-
-async function queueJobs(jobs, chatId, replyTo) {
-  await patch(jobs.map((job) => ({ operation: "upsert", key: newId("job"), value: { job, chatId, replyTo, ts: Date.now() } })));
-}
+// ---------- قراءة المحتوى وتنفيذ الخيار (من المهمة الدورية لأن القراءة أطول من مهلة الرد) ----------
 
 async function runOneJob(all) {
   const keys = Object.keys(all).filter((k) => k.startsWith("job_")).sort();
   for (const k of keys) {
     if (!(await claim(k))) continue;
     const j = all[k] || {};
-    if (!j.job || !j.chatId) continue;
-    if (Date.now() - (j.ts || 0) > JOB_MAX_AGE) { await send(j.chatId, "في ريل ضل بالدور أكثر من نص ساعة وما تحلل. ابعته كمان مرة.").catch(() => {}); continue; }
-    await runReelJob(j.job, j.chatId, j.replyTo);
-    return; // تحليل واحد لكل تشغيلة؛ الباقي بالدقيقة الجاية
+    if (!j.share) continue;
+    if (Date.now() - (j.ts || 0) > JOB_MAX_AGE) { if (!j.quiet) await send(j.chatId, "في محتوى ضل بالدور أكثر من نص ساعة وما انقرأ. ابعته كمان مرة.").catch(() => {}); continue; }
+    await runShareJob(j);
+    return; // واحد لكل تشغيلة؛ الباقي بالدقيقة الجاية
   }
-}
-
-async function runReelJob(job, chatId, replyTo) {
-  let out, ok = false;
-  try {
-    out = await analyzeJob(job);
-    if (job.url) out = `${out}\n\nالرابط: ${job.url}`;
-    ok = true;
-  } catch (e) {
-    console.error("reel", e.code || "", e.message);
-    out = explain(e);
-  }
-  try {
-    const parts = splitText(out);
-    for (let i = 0; i < parts.length; i++) {
-      const extra = {};
-      if (i === 0 && replyTo) extra.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
-      if (ok && i === parts.length - 1) extra.reply_markup = choiceKeyboard();
-      await send(chatId, parts[i], extra);
-    }
-  } catch (e) { console.error("reel send", e.message); }
 }
 
 // ---------- تلجرام ----------
@@ -259,6 +237,7 @@ async function telegram(request) {
   const body = await request.json().catch(() => ({}));
   if (body.callback_query) {
     if (String(body.callback_query.data || "").startsWith("nw:")) { try { await handleNews(body.callback_query); } catch (e) { console.error("news cb", e.message); } return OK(); }
+    if (String(body.callback_query.data || "").startsWith("sh:")) return handleShare(body.callback_query);
     return handleChoice(body.callback_query);
   }
 
@@ -274,14 +253,14 @@ async function telegram(request) {
       if (text.startsWith("/start")) {
         await upsert("owner", { chatId, name: (msg.from && msg.from.first_name) || "", username: (msg.from && msg.from.username) || "" });
         await log(all, "ربط المالك بتلجرام");
-        await send(chatId, "أهلاً منيب. أنا mo.\nابعتلي ريل من إنستغرام وبحلله، أو اكتب لي أي مهمة أو سؤال.");
+        await send(chatId, "أهلاً منيب. أنا mo.\nابعتلي أي رابط أو صورة أو ملف وبسألك شو بدك منه، أو اكتب لي أي مهمة أو سؤال.");
       }
       return OK();
     }
     if (all.owner.chatId !== chatId) return OK();
 
     if (text.startsWith("/start")) {
-      await send(chatId, "موجود. ابعت ريل أو اكتب طلبك.\n/status شو بعمل هلأ\n/today خطة اليوم\n/log آخر اللي عملته");
+      await send(chatId, "موجود. ابعت رابط أو صورة أو ملف من أي تطبيق، أو اكتب طلبك.\n/status شو بعمل هلأ\n/today خطة اليوم\n/log آخر اللي عملته");
       return OK();
     }
 
@@ -301,52 +280,39 @@ async function telegram(request) {
 
     await deliver(all);
 
-    // ملف فيديو مباشر.
-    const fileJob = reelEnabled() ? jobFromMessage(msg) : null;
-    if (fileJob) {
-      await queueJobs([fileJob], chatId, msg.message_id);
-      await send(chatId, "وصل الفيديو ✅ بشاهده وبرجعلك بالتحليل خلال دقيقتين أو ثلاث.");
-      return OK();
-    }
+    // محتوى من أي مكان (رابط، ملف، صورة، رسالة محوّلة): بنسأل شو بده منه قبل ما نقرأه.
+    if (reelEnabled() && (await offer(msg))) return OK();
 
-    const urls = text.match(URL_RE) || [];
-    const media = urls.filter((u) => classifyLink(u) !== "link");
+    if (!text) { await send(chatId, "ابعت رابط أو ملف أو صورة أو نص. الصوت لسا ما بفهمه، إلا إذا حوّلتلي إياه من محادثة ثانية."); return OK(); }
 
-    if (media.length) {
-      // الخادم يحلل روابط إنستغرام ويوتيوب بنفسه؛ الباقي (تيك توك مثلاً) يروح لـ mo الكامل.
-      const mine = reelEnabled() ? media.filter((u) => jobFromUrl(u)) : [];
-      const rest = media.filter((u) => !mine.includes(u));
-      const jobs = mine.map(jobFromUrl).slice(0, 3);
-      let when = "";
-      if (rest.length) {
-        await patch(rest.map((u) => ({ operation: "upsert", key: newId("in"), value: { type: "reel", src: classifyLink(u), url: u, note: text.replace(u, "").trim().slice(0, 300), ts: Date.now(), chatId } })));
-        await upsert("wake", { ts: Date.now(), count: rest.length });
-        const w = await wakeMo(`وصل ${rest.length} ريل من منيب`);
-        when = w.ok ? "بشتغل عليه هلأ، دقايق وبرجعلك." : "بحلّله وبرجعلك أول ما أصحى.";
-      }
-      if (jobs.length) {
-        await queueJobs(jobs, chatId, msg.message_id);
-        when = (when ? when + "\n" : "") + "بشاهده وبرجعلك بالتحليل خلال دقيقتين أو ثلاث.";
-      }
-      await send(chatId, (media.length === 1 ? "وصل الريل ✅ " : `وصلوا ${media.length} ريلز ✅ `) + when);
-      return OK();
-    }
-
-    if (!text) { await send(chatId, "ابعت نص أو رابط ريل."); return OK(); }
-
-    await patch([
-      { operation: "upsert", key: newId("in"), value: { type: "msg", text: text.slice(0, 4000), ts: Date.now(), chatId } },
-      { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
-    ]);
-    const w = await wakeMo(`طلب من منيب: ${text.slice(0, 300)}`);
-    const reply = await quickReply(text, summarizeState(all));
-    await send(chatId, reply || (w.ok ? "وصل 👌 بشتغل عليه هلأ وبرجعلك." : "سجّلتها وبرجعلك أول ما أصحى."));
+    await askMo(all, text, chatId);
     return OK();
   } catch (e) {
     console.error("telegram", e.message);
     try { await send(chatId, "صار خطأ عندي، جرّب كمان شوي."); } catch {}
     return json({ ok: false });
   }
+}
+
+// رسالة عادية: وارد لـ mo + تصحية + رد سريع.
+async function askMo(all, text, chatId) {
+  await patch([
+    { operation: "upsert", key: newId("in"), value: { type: "msg", text: text.slice(0, 4000), ts: Date.now(), chatId } },
+    { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
+  ]);
+  const w = await wakeMo(`طلب من منيب: ${text.slice(0, 300)}`);
+  const reply = await quickReply(text, summarizeState(all));
+  await send(chatId, reply || (w.ok ? "وصل 👌 بشتغل عليه هلأ وبرجعلك." : "سجّلتها وبرجعلك أول ما أصحى."));
+}
+
+// ضغطة على خيارات المحتوى.
+async function handleShare(cq) {
+  try {
+    const all = await readAll();
+    const request = await press(cq, all.owner);
+    if (request) await askMo(all, request, cq.message.chat.id);
+  } catch (e) { console.error("share cb", e.message); }
+  return OK();
 }
 
 // ضغطة زر تحت التحليل: تتحول لطلب في وارد mo.
@@ -394,7 +360,7 @@ function statusText(all) {
   out.push(s.now ? `🟢 هلأ: ${s.now}` : "⚪ هلأ: مستني، ما في شغل شغّال.");
   if (s.next) out.push(`⏭️ الجاي: ${s.next}`);
   const q = [];
-  if (p.reels) q.push(`${p.reels} ريل`);
+  if (p.reels) q.push(`${p.reels} محتوى`);
   if (p.msgs) q.push(`${p.msgs} طلب`);
   if (q.length) out.push(`📥 بالدور: ${q.join(" و")}`);
   if (Array.isArray(s.today) && s.today.length) out.push(`✅ اليوم: ${s.today.filter((t) => t && t.done).length} من ${s.today.length} مهام`);

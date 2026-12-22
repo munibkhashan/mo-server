@@ -53,3 +53,26 @@ export async function log(all, text) {
   all.log = lines.slice(-12);
   await upsert("log", all.log);
 }
+
+// ---------- الروابط والملفات اللي بيبعتها منيب (جدول shares) ----------
+// جدول لحاله، مش بـ kv: نصوص المقالات طويلة، و mo بيقرأ kv كاملة كل مرة بيصحى.
+
+export async function shareNew(id, value) {
+  const r = await DB.prepare("INSERT INTO shares (id, value, updated) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING").bind(id, JSON.stringify(value), Date.now()).run();
+  return !!(r.meta && r.meta.changes); // false يعني موجود من قبل (صورة ثانية من نفس الألبوم)
+}
+export async function sharePut(id, value) {
+  await DB.prepare("INSERT INTO shares (id, value, updated) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated = excluded.updated").bind(id, JSON.stringify(value), Date.now()).run();
+}
+export async function shareGet(id) {
+  const { results } = await DB.prepare("SELECT id, value FROM shares WHERE id = ?").bind(id).all();
+  return results && results[0] ? JSON.parse(results[0].value) : null;
+}
+// صور الألبوم: كل صورة سطر "<id>:<رقم الرسالة>".
+export async function shareFiles(id) {
+  const { results } = await DB.prepare("SELECT id, value FROM shares WHERE id > ? AND id < ? ORDER BY id").bind(id + ":", id + ";").all();
+  return (results || []).map((r) => JSON.parse(r.value));
+}
+export async function shareClean(before) {
+  await DB.prepare("DELETE FROM shares WHERE updated < ?").bind(before).run();
+}
