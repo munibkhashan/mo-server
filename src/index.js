@@ -7,15 +7,16 @@ import { quickReply } from "./claude.js";
 import { wakeMo } from "./fire.js";
 import { reelEnabled, CHOICES, choiceRequest } from "./reel/index.js";
 import { offer, press, runShareJob, shareStuck } from "./share.js";
+import { projects, logIn, logQuick, logOut, record, howRequest, syncText } from "./inbox.js";
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
 const OK = () => json({ ok: true });
-const VERSION = "2026-12-22 share";
+const VERSION = "2026-12-22 inbox";
 const COOLDOWN = 10 * 60 * 1000; // جلسة mo بتاخد دقايق؛ ما نصحّي ثانية وهي لسا شغّالة
 const JOB_MAX_AGE = 30 * 60 * 1000;
 const STUCK = 30 * 60 * 1000;        // طلب بالوارد أقدم من هيك يعني mo مش عم يصحى
 const REALERT = 3 * 60 * 60 * 1000;  // نفس التنبيه ما يتكرر قبل ٣ ساعات
-const SHARE_KEEP = 14 * 24 * 60 * 60 * 1000; // المحتوى المقروء بنحتفظ فيه أسبوعين
+const SHARE_KEEP = 180 * 24 * 60 * 60 * 1000; // المحتوى المقروء بنحتفظ فيه ست شهور
 const BACKUP_EVERY = 7 * 24 * 60 * 60 * 1000;
 // نبض المهام: كل مهمة مجدولة بتكتب علامة {date: "YYYY-MM-DD"} لما تخلص. إذا وصل الوقت (بتوقيت غزة) والعلامة مش لليوم، الحارس بينبّه.
 // days: أيام الأسبوع (0 = الأحد)؛ بدونها يعني كل يوم. مهمة جديدة = سطر جديد هون + كتابة العلامة بتعليماتها.
@@ -87,7 +88,10 @@ async function deliver(all) {
       else await send(v.chatId || owner.chatId, String(v.text || "").slice(0, 4000));
       sent++;
     }
-    catch (e) { console.error("flush", k, e.message); await upsert(k, v).catch(() => {}); }
+    catch (e) { console.error("flush", k, e.message); await upsert(k, v).catch(() => {}); continue; }
+    // السجل بعد الإرسال، وغلطه ما بيوقف الرسائل.
+    const n = v.news ? all[`news_${v.news}`] : null;
+    await (v.news ? logOut("news", (n && n.title) || "خبر لنادي") : record(v)).catch((e) => console.error("log out", e.message));
   }
   return { sent, pending: keys.length - sent };
 }
@@ -106,7 +110,8 @@ async function dueReminders(all, at) {
     if (!(await claim(k))) continue;
     if (now - when > REMIND_STALE) continue;
     try { await send(v.chatId || all.owner.chatId, String(v.text || "").slice(0, 4000)); sent++; }
-    catch (e) { console.error("remind", k, e.message); await upsert(k, v).catch(() => {}); }
+    catch (e) { console.error("remind", k, e.message); await upsert(k, v).catch(() => {}); continue; }
+    await logOut("reminder", v.text).catch((e) => console.error("log rem", e.message));
   }
   return sent;
 }
@@ -116,6 +121,16 @@ async function wakeIfPending(all) {
   if (!ins.length) return "none";
   const last = Number(all.wake && all.wake.ts) || 0;
   if (Date.now() - last < COOLDOWN) return "cooldown";
+  // أول تصحية بعد 7 الصبح (عادة خطة اليوم): معها مزامنة جدول المهام، بنفس الجلسة.
+  const today = gazaClock().date;
+  if (gazaHour() >= 7 && !(all.sync && all.sync.date === today)) {
+    try {
+      await patch([
+        { operation: "upsert", key: "sync", value: { date: today } },
+        { operation: "upsert", key: "in_sync", value: { type: "msg", text: syncText(await projects()), ts: Date.now(), via: "server" } },
+      ]);
+    } catch (e) { console.error("sync", e.message); }
+  }
   await upsert("wake", { ts: Date.now(), count: ins.length });
   const w = await wakeMo(`في ${ins.length} طلب بالوارد بانتظارك`);
   if (!w.ok) await upsert("wake", { ts: Date.now(), count: ins.length, fail: String(w.reason || "?").slice(0, 120) });
@@ -307,12 +322,15 @@ async function telegram(request) {
 
 // رسالة عادية: وارد لـ mo + تصحية + رد سريع.
 async function askMo(all, text, chatId) {
+  let id = null, how;
+  try { const list = await projects(); id = await logIn(text, list); if (id) how = howRequest(id, list); } catch (e) { console.error("log in", e.message); }
   await patch([
-    { operation: "upsert", key: newId("in"), value: { type: "msg", text: text.slice(0, 4000), ts: Date.now(), chatId } },
+    { operation: "upsert", key: newId("in"), value: { type: "msg", text: text.slice(0, 4000), ts: Date.now(), chatId, ...(how ? { how } : {}) } },
     { operation: "upsert", key: "wake", value: { ts: Date.now(), count: 1 } },
   ]);
   const w = await wakeMo(`طلب من منيب: ${text.slice(0, 300)}`);
   const reply = await quickReply(text, summarizeState(all));
+  if (id && reply) await logQuick(id, reply).catch((e) => console.error("log quick", e.message));
   await send(chatId, reply || (w.ok ? "وصل 👌 بشتغل عليه هلأ وبرجعلك." : "سجّلتها وبرجعلك أول ما أصحى."));
 }
 

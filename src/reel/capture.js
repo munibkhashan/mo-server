@@ -122,7 +122,7 @@ async function captureUrl(url) {
   const meta = { url, owner: a.owner || null, postedAt: a.postedAt || null };
   const text = a.title && !a.text.startsWith(a.title) ? `${a.title}\n\n${a.text}` : a.text;
   const note = a.partial ? "الموقع بيعطي مقتطف بس، مش النص كامل" : a.viaModel ? "الموقع ما بيعطي نصه مباشرة، فقرأته عن طريق Google. ممكن يكون في فرق بسيط عن الأصل" : "";
-  return { type: kind === "linkedin" ? "post" : "article", meta, text: text.slice(0, 120000), copy: text.slice(0, 120000), note };
+  return { type: kind === "linkedin" ? "post" : "article", title: a.title || "", meta, text: text.slice(0, 120000), copy: text.slice(0, 120000), note };
 }
 
 async function readFileResponse(r, mimeType, meta) {

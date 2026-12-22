@@ -1,5 +1,6 @@
 // تعليمات القراءة (نقل حرفي بلا رأي) وتعليمات كل خيار. عدّل هذا الملف لتغيير شكل النتائج.
 import { LAWS, REEL_FORMAT, formatMeta } from "./prompts.js";
+import { CHOICES } from "./index.js";
 
 const STYLE = `شكل الرد (رسالة تلجرام):
 - نص عادي فقط. ممنوع ماركداون: لا نجوم ولا # ولا جداول.
@@ -136,7 +137,7 @@ const SAME = {
   text: "منشور لينكدإن بنفس فكرة هذا المحتوى وزاويته.",
 };
 export function moRequest(action, c, id, note = "") {
-  const ask = action === "same"
+  const ask = CHOICES[action] && action !== "learn" ? `«${CHOICES[action].label}».\n${CHOICES[action].ask}` : action === "same"
     ? `«اعملو بنفس الفكرة».\nاكتب لمنيب بصوته ${SAME[c.type] || SAME.text}\nخذ من الأصل الفكرة والبنية بس. الكلام والأمثلة من عالم منيب، ولا تنسخ ولا جملة من الأصل. احفظه في mo/مسودات/ وابعتله النص كامل على تلجرام.`
     : `«معلومة يتعلمها mo».\nاحفظ الدرس من هذا المحتوى كمعرفة في الخزنة: ملف جديد في mo/معرفة/ بعنوان قصير، فيه الدرس بثلاث نقاط، كيف يطبّقه منيب في شغله، وكيف تستخدمه إنت لما تكتب له، مع الرابط. ثم رد عليه بسطرين.`;
   const more = `\nإذا المحتوى تحت مقطوع، الكامل بالقاعدة: SELECT value FROM shares WHERE id = '${id}' (الحقل content.text).`;

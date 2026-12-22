@@ -2,29 +2,32 @@
 import assert from "node:assert/strict";
 globalThis.FixedLengthStream = class { constructor() { const t = new TransformStream(); this.readable = t.readable; this.writable = t.writable; } };
 
-const rows = new Map();
+// قاعدة SQLite حقيقية بالذاكرة بنفس schema.sql، حتى تنفحص جمل SQL نفسها.
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+const db = new DatabaseSync(":memory:");
+db.exec(readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
+db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, notion_url TEXT, sort INTEGER DEFAULT 1)");
+db.exec("INSERT INTO projects (id, name, notion_url) VALUES ('nadi', 'مجتمع كلود على نادي', NULL), ('broasted', 'بروستد', 'https://app.notion.com/abc'), ('social', 'السوشيال ميديا', NULL), ('linkedin-course', 'دورة لينكدإن (طاقات)', NULL)");
 let writes = 0;
-const shares = new Map();
 const DB = {
   prepare(sql) {
     const st = { sql, args: [], bind(...a) { st.args = a; return st; },
-      async all() {
-        if (sql.includes("FROM shares WHERE id = ?")) return { results: shares.has(st.args[0]) ? [{ id: st.args[0], value: shares.get(st.args[0]) }] : [] };
-        if (sql.includes("FROM shares WHERE id > ?")) return { results: [...shares].filter(([k]) => k > st.args[0] && k < st.args[1]).sort().map(([id, value]) => ({ id, value })) };
-        assert.ok(!sql.includes("shares"), sql);
-        return { results: [...rows].map(([key, value]) => ({ key, value })) }; },
-      async run() { return exec(st); } };
+      async all() { return { results: db.prepare(sql).all(...st.args) }; },
+      async run() { writes++; const r = db.prepare(sql).run(...st.args); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; } };
     return st;
   },
-  async batch(list) { return list.map(exec); },
+  async batch(list) { return Promise.all(list.map((x) => x.run())); },
 };
-function exec(st) {
-  writes++;
-  if (st.sql.startsWith("DELETE FROM shares")) return { meta: { changes: 0 } };
-  if (st.sql.startsWith("INSERT INTO shares")) { if (st.sql.includes("DO NOTHING") && shares.has(st.args[0])) return { meta: { changes: 0 } }; shares.set(st.args[0], st.args[1]); return { meta: { changes: 1 } }; }
-  if (st.sql.startsWith("DELETE")) { const had = rows.delete(st.args[0]); return { meta: { changes: had ? 1 : 0 } }; }
-  rows.set(st.args[0], st.args[1]); return { meta: { changes: 1 } };
-}
+const rows = {
+  has: (k) => !!db.prepare("SELECT 1 FROM kv WHERE key = ?").get(k),
+  get: (k) => db.prepare("SELECT value FROM kv WHERE key = ?").get(k)?.value,
+  set: (k, v) => db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(k, v),
+  delete: (k) => Number(db.prepare("DELETE FROM kv WHERE key = ?").run(k).changes) > 0,
+  keys: () => db.prepare("SELECT key FROM kv").all().map((r) => r.key),
+};
+const one = (sql, ...a) => db.prepare(sql).get(...a);
+const share = (m) => JSON.parse(one("SELECT value FROM shares WHERE id = ?", m.reply_markup.inline_keyboard.flat()[0].callback_data.split(":")[2]).value);
 const get = (k) => (rows.has(k) ? JSON.parse(rows.get(k)) : undefined);
 const keys = (p) => [...rows.keys()].filter((k) => k.startsWith(p));
 
@@ -70,12 +73,15 @@ const msg = (text, extra = {}) => ({ message: { message_id: 7, chat: { id: 55 },
 // 1) بدون السر: مرفوض
 assert.equal((await tgPost(msg("hi"), { "Content-Type": "application/json" })).status, 401);
 rows.set("backup", JSON.stringify({ ts: Date.now() }));
+const gz = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Gaza", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+rows.set("sync", JSON.stringify({ date: gz(new Date()) }));
 // 2) ربط المالك
 await tgPost(msg("/start")); assert.equal(get("owner").chatId, 55);
 // 3) شخص آخر: يتجاهله
 const before = sent.length; await tgPost({ message: { chat: { id: 99 }, text: "مرحبا" } }); assert.equal(sent.length, before); assert.equal(keys("in_").length, 0);
 // 4) رسالة نصية: وارد + تصحية + رد سريع
 await tgPost(msg("ضيف مهمة: أراجع العرض بكرا")); assert.equal(keys("in_").length, 1); assert.ok(get("wake").ts); assert.ok(calls.some((u) => u.includes("/routines/"))); assert.equal(sent.at(-1).text, "وصل، mo شغّال عليها.");
+{ const r = one("SELECT * FROM messages WHERE direction = 'in'"); assert.equal(r.kind, "task"); assert.equal(r.text, "ضيف مهمة: أراجع العرض بكرا"); assert.equal(r.quick, "وصل، mo شغّال عليها."); assert.equal(r.reply, null); const how = get(keys("in_")[0]).how; assert.match(how, new RegExp(`"ref": "m${r.id}"`)); assert.match(how, /broasted = بروستد/); assert.match(how, /INSERT INTO tasks/); }
 // 5) المهمة الدورية خلال المهلة: ما بتصحّي مرة ثانية
 let fires = calls.filter((u) => u.includes("/routines/")).length;
 await worker.scheduled({}, env, {}); assert.equal(calls.filter((u) => u.includes("/routines/")).length, fires);
@@ -102,7 +108,7 @@ let q1 = calls.length; await click(r8, "info"); await tick(); assert.match(sent.
 // 9) بنفس الفكرة / يتعلم: بيروح لـ mo والمحتوى مسيّج
 await click(sent.at(-1), "same"); await tick(); const i9 = get(keys("in_")[0]); assert.match(i9.text, /^منيب اختار لهذا الريل: «اعملو بنفس الفكرة»/); assert.match(i9.text, /سكربت ريل/); assert.match(i9.text, /<<<المحتوى[\s\S]*أول جملة بالريل[\s\S]*المحتوى>>>$/); assert.match(sent.at(-1).text, /mo بيكتبه بصوتك/); rows.delete(keys("in_")[0]);
 await click(sent.at(-1), "learn"); await tick(); assert.match(get(keys("in_")[0]).text, /^منيب اختار لهذا الريل: «معلومة يتعلمها mo»[\s\S]*mo\/معرفة/); rows.delete(keys("in_")[0]);
-await click(sent.at(-1), "full"); await tick(); assert.match(sent.at(-1).text, /الخلاصة/); assert.ok(labels(sent.at(-1)).includes("فكرة منشور"));
+await click(sent.at(-1), "full"); await tick(); assert.match(sent.at(-1).text, /الخلاصة/); assert.ok(labels(sent.at(-1)).includes("💼 فكرة منشور"));
 await tgPost({ callback_query: { id: "c1", data: "reel:post", message: { message_id: 9, chat: { id: 55 }, text: sent.at(-1).text } } }); assert.match(get(keys("in_")[0]).text, /فكرة منشور/); rows.delete(keys("in_")[0]);
 // 10) فيسبوك وتيك توك
 apify["facebook-posts-scraper"] = { items: [{ postUrl: "https://facebook.com/p/1", authorName: "صفحة", text: "نص منشور فيسبوك", reactions: 5, media: [] }] };
@@ -230,4 +236,32 @@ for (const k of keys("news_")) rows.delete(k);
 const d0 = docs.length; await worker.scheduled({}, env, {}); assert.equal(docs.length, d0, "مش قبل أسبوع");
 await worker.scheduled({ backup: true }, env, {}); const bk = docs.at(-1);
 assert.equal(bk.chat, "55"); assert.match(bk.name, /^mo-backup-\d{4}-\d\d-\d\d\.json$/); assert.ok(bk.json.rows.some((r) => r.key === "owner")); assert.match(bk.cap, /نسخة mo الاحتياطية/);
+// 15) سجل «الوارد»
+{
+  db.exec("DELETE FROM messages; DELETE FROM shares");
+  for (const x of [...keys("in_"), ...keys("out_"), ...keys("job_")]) rows.delete(x);
+  gem = g0;
+  // طلب ورده بالمرجع، والمشروع من الكلام
+  await tgPost(msg("شو وضع بروستد؟")); const r1 = one("SELECT * FROM messages ORDER BY id DESC"); assert.equal(r1.kind, "question"); assert.equal(r1.project_id, "broasted");
+  rows.set("out_a", JSON.stringify({ text: "عليك المنيو.", ref: "m" + r1.id })); rows.set("out_b", JSON.stringify({ text: "☀️ خطة اليوم: ٣ مهام" })); await tick();
+  assert.equal(one("SELECT reply FROM messages WHERE id = ?", r1.id).reply, "عليك المنيو."); assert.equal(one("SELECT kind FROM messages WHERE direction = 'out'").kind, "plan");
+  // نسي المرجع والطلب المفتوح واحد: بينربط. إذا اثنين: بيتسجل لحاله
+  await tgPost(msg("اكتبلي منشور لينكدإن")); const r2 = one("SELECT * FROM messages WHERE direction = 'in' ORDER BY id DESC"); assert.equal(r2.project_id, "social"); rows.set("out_c", JSON.stringify({ text: "هاي المسودة." })); await tick(); assert.equal(one("SELECT reply FROM messages WHERE id = ?", r2.id).reply, "هاي المسودة.");
+  await tgPost(msg("سؤال أول؟")); await tgPost(msg("سؤال ثاني؟")); rows.set("out_d", JSON.stringify({ text: "رد مش معروف لمين" })); await tick(); assert.equal(one("SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND reply IS NULL").n, 2); assert.equal(one("SELECT text FROM messages WHERE direction = 'out' ORDER BY id DESC").text, "رد مش معروف لمين");
+  db.exec("DELETE FROM messages");
+  // محتوى: القسم، العنوان، النتيجة، وانتظار mo
+  await tgPost(msg("للمجتمع https://www.facebook.com/reel/123/")); const m15 = sent.at(-1); let s15 = share(m15); assert.equal(s15.cat, "video"); assert.equal(s15.project_id, "nadi"); assert.equal(s15.title, "للمجتمع");
+  await click(m15, "info"); await tick(); s15 = share(m15); assert.equal(s15.title, "كابشن فيس"); assert.match(s15.results.info.text, /الزبدة/); assert.deepEqual(s15.done, ["info"]);
+  await click(sent.at(-1), "same"); await tick(); const id15 = btn(m15, "copy").split(":")[2]; assert.ok(share(m15).waits.same); const in15 = keys("in_").map(get).find((x) => /نفس الفكرة/.test(x.text)); assert.match(in15.how, new RegExp(`"ref": "s:${id15}:same"`));
+  rows.set("out_e", JSON.stringify({ text: "هوك: ...", ref: `s:${id15}:same` })); await tick(); s15 = share(m15); assert.equal(s15.results.same.text, "هوك: ..."); assert.deepEqual(s15.waits, {}); assert.match(s15.results.info.text, /الزبدة/);
+  // خيار من تطبيق الماك: نفس طابور job_
+  rows.set("job_app1", JSON.stringify({ share: id15, action: "copy", chatId: 55, via: "app", ts: Date.now() })); await tick(); assert.match(sent.at(-1).text, /أول جملة/); assert.ok(share(m15).results.copy.at);
+  // خطأ بينحفظ وبيختفي لما تزبط، والتجاهل بيخفي
+  gem = (p) => (p.tools ? {} : g0(p)); await tgPost(msg("https://blocked.example/a")); const m16 = sent.at(-1); await click(m16, "copy"); await tick(); assert.match(share(m16).error, /ما قدرت أقرأ الصفحة/);
+  pages["https://blocked.example/a"] = () => new Response(html(12), { headers: { "content-type": "text/html" } }); await click(m16, "copy"); await tick(); assert.equal(share(m16).error, undefined); assert.equal(share(m16).title, "عنوان المقال"); assert.equal(share(m16).cat, "post");
+  await tgPost(msg("https://news.example/a")); await click(sent.at(-1), "skip"); assert.equal(share(sent.at(-1)).skipped, true);
+  // مزامنة المهام: مرة باليوم مع أول تصحية
+  for (const x of keys("in_")) rows.delete(x); rows.delete("sync"); rows.set("in_x", JSON.stringify({ type: "msg", text: "احفظ خطة اليوم", ts: Date.now() })); rows.set("wake", JSON.stringify({ ts: 0 })); await tick();
+  const h15 = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Gaza", hour: "2-digit", hour12: false }).format(new Date())); if (h15 >= 7) { assert.match(get("in_sync").text, /مزامنة المهام/); assert.match(get("in_sync").text, /abc = broasted/); rows.delete("in_sync"); rows.set("wake", JSON.stringify({ ts: 0 })); await tick(); assert.equal(get("in_sync"), undefined, "مرة وحدة باليوم"); }
+}
 console.log("كل الاختبارات نجحت ·", writes, "كتابة بالمخزن خلال الاختبار");

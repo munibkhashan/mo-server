@@ -73,6 +73,20 @@ export async function shareFiles(id) {
   const { results } = await DB.prepare("SELECT id, value FROM shares WHERE id > ? AND id < ? ORDER BY id").bind(id + ":", id + ";").all();
   return (results || []).map((r) => JSON.parse(r.value));
 }
+// تعديل حقول بس (null بيحذف الحقل)، حتى ما تنداس نتيجة وصلت بنفس اللحظة.
+export async function sharePatch(id, fields) {
+  await DB.prepare("UPDATE shares SET value = json_patch(value, ?), updated = ? WHERE id = ?").bind(JSON.stringify(fields), Date.now(), id).run();
+}
+// محتوى مستني نتيجة من mo: بيرجّع مراجعه "s:<id>:<الخيار>".
+export async function waitingShares(within) {
+  const { results } = await DB.prepare("SELECT id, json_extract(value, '$.waits') w FROM shares WHERE json_extract(value, '$.waits') NOT IN ('{}') AND updated > ?").bind(Date.now() - within).all();
+  const out = [];
+  for (const r of results || []) { try { for (const a of Object.keys(JSON.parse(r.w || "{}"))) out.push(`s:${r.id}:${a}`); } catch {} }
+  return out;
+}
+export async function rowsOf(sql, args = []) { return (await DB.prepare(sql).bind(...args).all()).results || []; }
+export async function run(sql, args = []) { return DB.prepare(sql).bind(...args).run(); }
+
 export async function shareClean(before) {
   await DB.prepare("DELETE FROM shares WHERE updated < ?").bind(before).run();
 }
