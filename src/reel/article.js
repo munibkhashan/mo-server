@@ -99,7 +99,8 @@ export function parseArticle(html, url = "") {
   const pick = [longest(body, "article"), longest(body, "main"), body].map(paragraphs);
   const para = pick.find((t) => t.length >= 400) || pick[2] || "";
   const social = /(?:linkedin\.com|threads\.(?:net|com)|instagram\.com|facebook\.com|reddit\.com)/i.test(url);
-  const snippet = plain(meta["og:description"] || meta.description || "");
+  // لينكدإن بيلزق عدد التعليقات بآخر نص المنشور.
+  const snippet = plain(meta["og:description"] || meta.description || "").replace(/[\s\u200e\u200f]*\|[^|\n]{0,40}LinkedIn[\s\u200e\u200f]*$/, "");
   const info = { title: title.trim(), owner: meta["og:site_name"] || meta.author || null, postedAt: meta["article:published_time"] || null, snippet };
   // بمواقع السوشيال نص الصفحة غالباً شاشة تسجيل دخول، فبنثق بس ببيانات المنشور نفسها.
   if (social) return { ...info, title: "", social: true, text: ld.length >= 80 ? ld : "" };
